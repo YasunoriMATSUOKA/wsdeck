@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# gh シム (~/.local/bin/gh): エージェントが素の gh を呼んでも GitHub アカウントの振り分けが効くようにする。
+#   - 対象リポの owner (-R owner/repo か、カレントの git remote) → accounts.json → personal|case
+#   - そのアカウントのトークンを ws _token で取り (1Password またはローカル gh)、GH_TOKEN として本体に渡す
+#   - gh auth switch / gh の保存トークンに依存しない (並行作業でアカウントが入れ替わる事故を防ぐ)
+#   - 対応表に無い owner には何も渡さない (誤ったアカウントで書き込まない)
+set -euo pipefail
+self=$(readlink -f "$0"); real=""
+IFS=: read -ra _p <<<"$PATH"
+for d in "${_p[@]}"; do c="$d/gh"; [ -x "$c" ] && [ "$(readlink -f "$c")" != "$self" ] && { real="$c"; break; }; done
+[ -n "$real" ] || { echo "gh(wsdeck): gh 本体が見つかりません" >&2; exit 127; }
+[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && exec "$real" "$@"
+case "${1:-}" in ""|auth|version|--version|help|--help|completion|config|alias|extension) exec "$real" "$@";; esac
+owner="" prev=""
+for a in "$@"; do
+  case "$prev" in -R|--repo) owner="${a%%/*}";; esac
+  case "$a" in --repo=*) o="${a#--repo=}"; owner="${o%%/*}";; esac; prev="$a"; done
+if [ -z "$owner" ]; then
+  u=$(git remote get-url origin 2>/dev/null || true)
+  [ -n "$u" ] && owner=$(sed -E 's#\.git$##; s#[:/]+#/#g' <<<"$u" | awk -F/ '{print $(NF-1)}')
+fi
+ACC="${WS_ROOT:-$HOME/work}/state/accounts.json"
+if [ -n "$owner" ]; then
+  role=$(jq -r --arg o "$owner" '.owners[$o] // empty' "$ACC" 2>/dev/null || true)
+  [ -n "$role" ] || { echo "gh(wsdeck): owner '$owner' はどのアカウントにも割り当てられていません (ws accounts status)" >&2; exit 1; }
+else role="${WSDECK_GH_DEFAULT_ROLE:-case}"; fi
+tok=$(ws _token "$role") || { echo "gh(wsdeck): $role アカウントのトークンを取得できません (ws secrets status)" >&2; exit 1; }
+GH_TOKEN="$tok" exec "$real" "$@"

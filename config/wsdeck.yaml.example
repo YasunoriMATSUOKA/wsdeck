@@ -1,0 +1,50 @@
+# 個人設定 (wsdeck-private の private/wsdeck.yaml に置く。公開リポには入れない)
+github:
+  host: github.com
+  personal_login: your-gh-user    # ツール由来のリポを扱う個人アカウント
+  tool_owners: []                 # 個人アカウントで扱う owner を追加する場合 (個人 org など)
+  protocol: https                 # https (gh auth setup-git) | ssh
+  case_repo_owner: your-gh-user   # 案件リポを作る owner (個人 or 会社 org)
+  case_repo_prefix: case-
+  case_template: your-gh-user/wsdeck-case-template
+  worklog_repo: your-gh-user/worklog          # 日報 (案件ごとに cases/<name>/)・成長計画 (永続。案件終了時は cases/<name>/ を履歴ごと削除)
+  framework_repo: your-gh-user/wsdeck-private # 改善 PR の宛先
+  upstream_repo: your-gh-user/wsdeck          # 公開版 (汎用的な改善だけ人間が移す)
+identity:                         # ツール由来リポ (framework / worklog / 案件 vault) のコミット作者
+  name: Your Name
+  email: you@example.com          # 個人の GitHub noreply 推奨
+r2:
+  account_id: 0123456789abcdef
+  bucket: wsdeck-backup
+  prefix: cases
+  jurisdiction: ""               # "eu" 等
+backup:
+  keep: { daily: 14, weekly: 8, monthly: 12 }   # final タグは常に保持
+age:
+  master_recipient: age1xxxxxxxx  # 復旧用マスター公開鍵。秘密鍵はパスワードマネージャのみ
+# 秘密情報の置き場所 (docs/secrets.md)。op = ローカルのディスクに生の値を置かない
+secrets:
+  backend: op                     # op | local
+  op:
+    account: ""                   # 1Password のアカウント (複数サインイン時: my.1password.com 等)
+    cache_ttl: 600                # 秒。取り出した値を RAM (tmpfs の $XDG_RUNTIME_DIR) にだけ保持。0 で毎回問い合わせ
+    timeout: 90                   # 承認ダイアログを待つ上限 (無人実行で固まらない)
+  refs:                           # 個人側 (全案件共通) の参照。省略時は以下の既定
+    github_personal: "op://wsdeck/github-personal/token"
+    github_personal_admin: ""     # delete_repo 付き PAT。案件終了時の vault 削除にだけ使う (空なら github_personal)
+    r2_access_key_id: "op://wsdeck/r2-backup/username"
+    r2_secret_access_key: "op://wsdeck/r2-backup/credential"
+    ssh_personal: "op://wsdeck/github-personal-ssh/public key"   # 公開鍵 (秘密鍵は 1Password から出ない)
+  ssh:
+    transport: https              # https (推奨: owner 別の credential helper) | ssh (ssh.exe + 1Password SSH エージェント)
+    signing: false                # true: 1Password の SSH 鍵でコミット署名 (op-ssh-sign-wsl.exe)。署名ごとに承認が出る点に注意
+    exe: ""                       # 空なら /mnt/c/Windows/System32/OpenSSH/ssh.exe
+    sign_program: ""              # 空なら %LOCALAPPDATA%\1Password\app\8\op-ssh-sign-wsl.exe を探す
+  exceptions:
+    age_key_file: { reason: "" }  # 例外として age 鍵ファイルをローカルに置く場合だけ理由を書く
+obsidian:
+  windows_vault_root: "C:\\Users\\you\\Obsidian"   # Windows 側 clone の置き場所
+kaizen:
+  max_prs_per_day: 2
+  allow_paths: [skills/, templates/, hq/, bin/, case-template/, private/, docs/]
+  deny_paths: [private/wsdeck.yaml, .github/]

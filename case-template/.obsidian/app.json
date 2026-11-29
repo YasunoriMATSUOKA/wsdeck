@@ -1,0 +1,7 @@
+{
+  "attachmentFolderPath": "./assets",
+  "newFileLocation": "current",
+  "useMarkdownLinks": false,
+  "alwaysUpdateLinks": true,
+  "userIgnoreFilters": ["tasks/*/logs/", "templates/"]
+}

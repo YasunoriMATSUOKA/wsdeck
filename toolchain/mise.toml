@@ -1,0 +1,21 @@
+# wsdeck の既定ツールチェーン (全案件ディストリ共通・mise 管理)
+#   - 案件ごとの既定は case.yaml の toolchain: で上書き → ws case sync が ~/work/mise.toml を生成
+#   - リポ自身の .mise.toml / .tool-versions / .nvmrc 等があればそれが最優先 (worktree ごとに自動切替)
+#   - 版の方針: LTS があるものは最新 LTS、無いものは最新安定版 (2026-11 時点で確認)
+[tools]
+node   = "lts"          # 最新 LTS を追従 (2026-11: 26 系, Active LTS 2026-10-28〜, EOL 2029-04)
+java   = "temurin-25"   # 最新 LTS (次の LTS は 29)
+maven  = "latest"
+gradle = "latest"
+go     = "1.27"         # LTS なし。最新安定 (1.27: 2026-08 リリース)
+php    = "8.5"          # LTS なし。成熟した最新系列 (8.6.0 は 2026-11-19 リリース直後のため既定にしない)
+rust   = "stable"       # rustup 経由。clippy / rustfmt 同梱
+python = "3.15"         # LTS なし。最新安定 (2026-10-09 リリース、Django 6.1.3 以降が対応)
+uv     = "latest"       # Python のパッケージ/プロジェクト管理 (venv・依存・ツール)
+ruby   = "4.0"          # LTS なし。最新安定系列 (4.0: 2025-12-25 リリース、隔月でパッチ)
+yq     = "latest"
+sops   = "latest"
+"npm:pnpm" = "latest"
+
+[settings]
+idiomatic_version_file_enable_tools = ["node", "go", "java", "php", "rust", "ruby", "python"]   # .nvmrc / go.mod 等も読む

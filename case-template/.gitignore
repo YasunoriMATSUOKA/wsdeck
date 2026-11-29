@@ -1,0 +1,12 @@
+# Obsidian の個人状態
+.obsidian/workspace*.json
+.obsidian/cache
+.trash/
+# 大きなアセットは git に入れない (R2 バックアップ対象の data/ に置く)
+assets/large/
+*.mp4
+*.mov
+*.zip
+*.parquet
+# ws の一時ファイル
+*.tmp

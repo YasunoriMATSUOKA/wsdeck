@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Ubuntu 26.04 では wslu (wslview) が廃止されたため、Windows 既定ブラウザで URL を開く代替。
+# BROWSER=ws-browser として gh auth login 等から使う。
+exec /mnt/c/Windows/explorer.exe "$1"

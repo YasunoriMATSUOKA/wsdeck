@@ -1,0 +1,1272 @@
+#!/usr/bin/env bash
+# ws — wsdeck: 1案件 = 1 WSL ディストリ。複数 GitHub org × 複数リポを案件単位で扱う作業基盤。
+#
+#   ~/work/
+#     framework/   wsdeck-private の clone (この ws 自身。private/ に個人設定)
+#     case/        案件リポ (private, テンプレから作成) = Obsidian vault。case.yaml・記録の正本
+#     worklog/     個人の永続リポ (案件ごとの日報 cases/<name>/・成長計画。案件終了時に cases/<name>/ を履歴ごと削除)
+#     mirrors/<org>/<repo>.git   bare + blob:none
+#     tasks/<id>/<alias>[@lane]  git worktree (使い捨て)
+#     data/<alias>/...           データ (git 管理外、R2 へバックアップ)
+#     secrets/     sops+age 暗号化 (.env と バックアップ鍵)
+#     state/       agmsg DB・ws イベントログ
+set -euo pipefail
+
+WS_ROOT="${WS_ROOT:-$HOME/work}"
+WSDECK_HOME="${WSDECK_HOME:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+PCFG="${WSDECK_CONFIG:-$WSDECK_HOME/private/wsdeck.yaml}"
+CASE="$WS_ROOT/case"; CASE_YAML="$CASE/case.yaml"
+VAULT="$CASE"                      # 記録の置き場 (= Obsidian vault)
+WORKLOG="$WS_ROOT/worklog"
+MIRRORS="$WS_ROOT/mirrors"; TASKS="$WS_ROOT/tasks"; DATA="$WS_ROOT/data"
+SECRETS="$WS_ROOT/secrets"; STATE="$WS_ROOT/state"
+AGMSG_DIR="${AGMSG_DIR:-$HOME/.agents/skills/agmsg}"
+AGMSG_TEAM="${AGMSG_TEAM:-work}"
+EVENTS="$STATE/events.jsonl"
+DEVICE="${WSDECK_DEVICE:-$(cat /etc/hostname 2>/dev/null || hostname)}"   # WSL では Windows のコンピュータ名
+HO_DIR="$VAULT/.handoff"       # 引き継ぎの台帳 (vault = GitHub で共有): lock.json / pending/ / done/ / recipients
+HO_STATE="$STATE/handoff"      # 引き継ぎの中身 (state = R2 で共有): <hid>/bundles, sessions
+
+die()  { echo "ws: $*" >&2; exit 1; }
+warn() { echo "ws: warn: $*" >&2; }
+info() { echo "ws: $*" >&2; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' が見つかりません"; }
+today(){ date '+%Y-%m-%d'; }
+sha()  { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+sq()   { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+is_wsl(){ grep -qi microsoft /proc/version 2>/dev/null; }
+
+# ---------- config (YAML は yq で一度 JSON 化し、以降は jq) ----------
+y2j() { yq -o=json '.' "$1" 2>/dev/null || yq '.' "$1"; }
+_PJ=""; pj() { [ -n "$_PJ" ] || { [ -f "$PCFG" ] && _PJ=$(y2j "$PCFG") || _PJ='{}'; }; printf '%s' "$_PJ"; }
+pget() { pj | jq -r "$1 // empty"; }
+_CJ=""
+ORG_REPOS="$STATE/org-repos"   # orgs.<owner>.all: true の一覧 (ws case sync が gh repo list で更新): <owner>.json = [{name, default_branch}]
+org_repos_cache() { # 全 owner の一覧を {owner: [...]} で (無ければ {})
+  local f o first=1; printf '{'
+  for f in "$ORG_REPOS"/*.json; do [ -f "$f" ] || continue; o=$(basename "$f" .json)
+    [ $first -eq 1 ] || printf ','; first=0; printf '%s:%s' "$(jq -Rn --arg o "$o" '$o')" "$(cat "$f")"; done
+  printf '}'; }
+cj() { # case.yaml を正規化: .repos[alias] = {org,name,alias,default_branch,env,data[,auto]}
+  #   orgs.<owner>.all: true … その owner の全リポ (アーカイブ済みを除く。exclude: [名前] で除外)。repos: に書いたものは設定ごと優先
+  if [ -z "$_CJ" ]; then
+    [ -f "$CASE_YAML" ] || die "case.yaml がありません ($CASE_YAML)。ws case init を先に"
+    _CJ=$(y2j "$CASE_YAML" | jq --argjson auto "$(org_repos_cache)" '
+      . as $c
+      | [ (.orgs // {}) | to_entries[] | .key as $o | (.value // {}) as $ov
+          | (($ov.repos // {}) | map_values(. // {})) as $ex
+          | ( (if ($ov.all // false) then
+                 [ ($auto[$o] // [])[] | select(.name as $n | ($ex | has($n) | not) and ((($ov.exclude // []) | index($n)) == null))
+                   | {key:.name, value:{default_branch:.default_branch, auto:true}} ] | from_entries
+               else {} end) + $ex )
+          | to_entries[] | .value + {org:$o, name:.key, alias:(.value.alias // .key)} ] as $entries
+      | .repos = ($entries | map({key:.alias, value:.}) | from_entries)
+      | .alias_dupes = ($entries | map(.alias) | group_by(.) | map(select(length>1)[0]))')
+    [ "$(jq -r '.alias_dupes | length' <<<"$_CJ")" = 0 ] || \
+      die "リポ名が org 間で重複: $(jq -r '.alias_dupes|join(",")' <<<"$_CJ") → case.yaml で alias: を付けてください"
+  fi
+  printf '%s' "$_CJ"; }
+cq()          { cj | jq -r "$@"; }
+case_name()   { cq '.name'; }
+repo_names()  { cq '.repos | keys[]'; }
+repo_exists() { [ "$(cq --arg a "$1" '.repos | has($a)')" = true ]; }
+repo_get()    { cq --arg a "$1" ".repos[\$a].$2 // empty"; }
+repo_slug()   { echo "$(repo_get "$1" org)/$(repo_get "$1" name)"; }
+repo_by_slug(){ cq --arg s "$1" '.repos | to_entries[] | select("\(.value.org)/\(.value.name)"==$s) | .key' | head -1; }
+default_branch(){ local b; b=$(repo_get "$1" default_branch); echo "${b:-main}"; }
+repo_url() {
+  local host proto; host=$(pget '.github.host'); host=${host:-github.com}; proto=$(pget '.github.protocol'); proto=${proto:-https}
+  if [ "$proto" = ssh ]; then echo "git@$host:$(repo_slug "$1").git"; else echo "https://$host/$(repo_slug "$1").git"; fi; }
+mirror_dir()  { echo "$MIRRORS/$(repo_get "$1" org)/$(repo_get "$1" name).git"; }
+repo_env_n()  { cq --arg a "$1" '(.repos[$a].env // []) | length'; }
+repo_env()    { cq --arg a "$1" --argjson i "$2" ".repos[\$a].env[\$i].$3"; }
+repo_data()   { cq --arg a "$1" '.repos[$a].data // [] | .[]'; }
+# shellcheck source=../lib/secrets.sh
+source "$WSDECK_HOME/lib/secrets.sh"
+
+# =====================================================================
+# GitHub アカウントの振り分け
+#   personal = 整備しているツール由来 (wsdeck-private / テンプレ / worklog / 案件 vault)
+#   case     = 案件の org のリポ (コード・Issue・PR)。案件ごとに別アカウント
+#   アクティブアカウントの切替 (gh auth switch) は並行作業で事故になるため使わず、
+#   gh は呼び出しごとに GH_TOKEN を渡し、git はオーナー別の credential helper で選ぶ。
+# =====================================================================
+ACCOUNTS="$STATE/accounts.json"
+gh_host()        { local h; h=$(pget '.github.host'); echo "${h:-github.com}"; }
+personal_login() { local l; l=$(pget '.github.personal_login'); [ -n "$l" ] || l=$(jq -r '.personal // empty' "$ACCOUNTS" 2>/dev/null); [ -n "$l" ] || die "github.personal_login が未設定"; echo "$l"; }
+case_login()     { local l=""; [ -f "$CASE_YAML" ] && l=$(cq '.github_account.login // empty'); [ -n "$l" ] || l=$(jq -r '.case // empty' "$ACCOUNTS" 2>/dev/null); [ -n "$l" ] || die "case.yaml の github_account.login が未設定"; echo "$l"; }
+vault_role()     { local r=""; [ -f "$CASE_YAML" ] && r=$(cq '.vault_account // empty'); echo "${r:-personal}"; }
+role_login()     { case "$1" in personal) personal_login;; case) case_login;; *) die "unknown role: $1";; esac; }
+
+gh_as() { # gh_as <personal|case|admin> <gh args...>   admin = 個人アカウントの delete_repo 付きトークン (未設定なら personal)
+  local role="$1"; shift; local login; login=$(role_login "${role/admin/personal}")
+  local tok; tok=$(gh_token "$role") && [ -n "$tok" ] || { is_op && die "$role ($login) のトークンを 1Password から取得できません (ws secrets status)"; die "gh に $login がログインしていません (gh auth login で追加)"; }
+  GH_TOKEN="$tok" gh "$@"; }
+
+owner_role() { # owner_role <owner> → personal|case (不明なら失敗 = 認証情報を渡さない)
+  local o="$1"
+  jq -e --arg o "$o" '.owners[$o] // empty' "$ACCOUNTS" >/dev/null 2>&1 && { jq -r --arg o "$o" '.owners[$o]' "$ACCOUNTS"; return; }
+  return 1; }
+
+accounts_sync() { # wsdeck.yaml + case.yaml から owner→role の対応表を作る (credential helper が参照)
+  mkdir -p "$STATE"; local pl cl="" tmp; pl=$(personal_login)
+  [ -f "$CASE_YAML" ] && cl=$(cq '.github_account.login // empty')
+  local tool_owners; tool_owners=$(pj | jq -c --arg pl "$pl" '[$pl] + (.github.tool_owners // []) + ([.github.case_repo_owner, (.github.case_template//""|split("/")[0]), (.github.worklog_repo//""|split("/")[0]), (.github.framework_repo//""|split("/")[0])] | map(select(. != null and . != ""))) | unique')
+  local case_owners='[]'; [ -f "$CASE_YAML" ] && case_owners=$(cq -c '[.orgs | keys[]]')
+  local vr; vr=$(vault_role)
+  # 案件のアカウント = 個人アカウントのとき (自分のリポを案件として扱う) は、個人の owner が案件側にあってよい。
+  # その owner は personal のまま (トークンも作者も個人)。それ以外の重複は下で設定ミスとして止める
+  if [ -n "$cl" ] && [ "$cl" = "$pl" ]; then
+    case_owners=$(jq -c --argjson t "$tool_owners" '. - $t' <<<"$case_owners"); fi
+  tmp=$(mktemp)
+  jq -n --arg host "$(gh_host)" --arg pl "$pl" --arg cl "$cl" --argjson tools "$tool_owners" --argjson cases "$case_owners" --arg vr "$vr" '
+    { host:$host, personal:$pl, case:$cl,
+      owners: ( ([ $tools[] | {key:., value:"personal"} ] | from_entries)
+              + ([ $cases[] | {key:., value:"case"} ] | from_entries) ) }' > "$tmp"
+  # 案件 org とツール側 owner が重なる場合は設定ミスとして止める (例: 個人 org を案件にも使う)
+  local dup; dup=$(jq -rn --argjson a "$tool_owners" --argjson b "$case_owners" '$a - ($a - $b) | join(",")')
+  [ -z "$dup" ] || { rm -f "$tmp"; die "owner がツール側と案件側の両方にあります: $dup (どちらのアカウントで扱うか決めてください)"; }
+  mv "$tmp" "$ACCOUNTS"; }
+
+ident_apply() { # ident_apply <git-dir> <personal|case> [nossh]   リポ単位でコミット作者 (と SSH 鍵・署名) を固定
+  local d="$1" role="$2" name email
+  [ "${3:-}" = nossh ] || ssh_apply "$d" "$role"
+  if [ "$role" = personal ]; then name=$(pget '.identity.name'); email=$(pget '.identity.email')
+  else name=$(cq '.github_account.name // empty'); email=$(cq '.github_account.email // empty'); fi
+  [ -n "$email" ] || { warn "$role の identity (name/email) が未設定: $d"; return 0; }
+  git -C "$d" config user.name "$name"; git -C "$d" config user.email "$email"; }
+
+cmd_accounts() { case "${1:-status}" in
+  sync)   accounts_sync; jq . "$ACCOUNTS";;
+  status|check)
+    accounts_sync
+    local pl cl bad=0; pl=$(personal_login); cl=$(case_login 2>/dev/null || echo "")
+    echo "personal: $pl   case: ${cl:-(未設定)}   vault: $(vault_role)"
+    local r; for r in personal case; do [ "$r" = case ] && [ -z "$cl" ] && continue
+      local tk exp; if tk=$(gh_token "$r" 2>/dev/null) && [ -n "$tk" ]; then echo "  ok   token $r ($(role_login "$r")) [$(secrets_backend)]"
+        exp=$(GH_TOKEN="$tk" gh api -i user 2>/dev/null | tr -d '\r' | sed -n 's/^[Gg]ithub-[Aa]uthentication-[Tt]oken-[Ee]xpiration: //p' | head -1)
+        if [ -n "$exp" ]; then local left=$(( ( $(date -d "$exp" +%s 2>/dev/null || echo 0) - $(date +%s) ) / 86400 ))
+          [ "$left" -lt 14 ] && { echo "  WARN token $r の期限まで $left 日 ($exp): PAT を更新して 1Password の値を差し替え"; } || echo "       期限 $exp"; fi
+      else echo "  NG   token $r ($(role_login "$r")) $(is_op && echo '1Password の参照を確認: ws secrets status' || echo 'gh auth login で追加')"; bad=1; fi; done
+    [ "$(git config --global --get user.useConfigOnly)" = true ] && echo "  ok   global user.useConfigOnly" || { echo "  NG   git config --global user.useConfigOnly true が未設定"; bad=1; }
+    [ -z "$(git config --global --get user.email)" ] && echo "  ok   global user.email なし" || { echo "  NG   global user.email があります (誤った作者でコミットされ得る)"; bad=1; }
+    git config --global --get-all "credential.https://$(gh_host).helper" | grep -q ws-git-credential && echo "  ok   credential helper" || { echo "  NG   ws-git-credential が git に設定されていません"; bad=1; }
+    local d; for d in "$WSDECK_HOME" "$WORKLOG" "$CASE"; do [ -d "$d/.git" ] && echo "  $(git -C "$d" config user.email || echo '(none)')  ← $(basename "$d")"; done
+    for d in "$MIRRORS"/*/*.git; do [ -d "$d" ] && echo "  $(git -C "$d" config user.email || echo '(none)')  ← mirrors/${d#"$MIRRORS"/}"; done
+    return $bad;;
+  *) die "usage: ws accounts {status|sync}";; esac; }
+
+cmd_gh() { # ws gh <personal|case|auto> <gh args...>   auto は -R owner/repo から判定
+  local role="${1:?usage: ws gh <personal|case|auto> ...}"; shift
+  if [ "$role" = auto ]; then local a prev="" o=""
+    for a in "$@"; do [ "$prev" = -R ] || [ "$prev" = --repo ] && o="${a%%/*}"; prev="$a"; done
+    [ -n "$o" ] || die "auto には -R owner/repo が必要"
+    role=$(owner_role "$o") || die "owner '$o' はどのアカウントにも割り当てられていません"; fi
+  gh_as "$role" "$@"; }
+
+# ---------- task meta ----------
+task_json()  { echo "$VAULT/tasks/$1/task.json"; }
+task_exists(){ [ -f "$(task_json "$1")" ]; }
+meta_get()   { jq -r --arg k "$2" '.[$k] // "" | if type=="array" then join(",") else . end' "$(task_json "$1")"; }
+meta_set()   { local f; f=$(task_json "$1"); shift; jq "$@" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
+require_task(){ task_exists "$1" || die "task '$1' がありません (ws ls)"; }
+wt_repo()    { local n; n=$(basename "$1"); echo "${n%%@*}"; }
+task_worktrees(){ local d; for d in "$TASKS/$1"/*/; do [ -e "$d/.git" ] && echo "${d%/}"; done; return 0; }
+active_ids() { local f; for f in "$VAULT"/tasks/*/task.json; do [ -f "$f" ] || continue
+  [ "$(jq -r .status "$f")" = active ] && basename "$(dirname "$f")"; done; return 0; }
+
+# ---------- git sync of case / worklog ----------
+repo_commit_push() { # repo_commit_push <dir> <msg>
+  local d="$1"; [ -d "$d/.git" ] || return 0
+  [ "$d" = "$WORKLOG" ] && worklog_check_epoch
+  git -C "$d" add -A
+  git -C "$d" diff --cached --quiet || git -C "$d" commit -qm "$2"
+  if git -C "$d" remote get-url origin >/dev/null 2>&1; then
+    git -C "$d" pull -q --rebase --autostash 2>/dev/null || warn "pull 失敗 ($d): 手で解消してください"
+    git -C "$d" push -q 2>/dev/null || warn "push 失敗 ($d)"
+  fi; }
+vault_commit() { [ -d "$VAULT/.git" ] && { git -C "$VAULT" add -A; git -C "$VAULT" diff --cached --quiet || git -C "$VAULT" commit -qm "$1"; }; return 0; }
+cmd_sync() { render_home; repo_commit_push "$VAULT" "ws sync $(date '+%F %R')"; repo_commit_push "$WORKLOG" "ws sync $(date '+%F %R')"; info "synced case/worklog"; }
+
+render_home() { # Obsidian のトップページ (Home.md) を生成
+  [ -d "$VAULT" ] || return 0
+  { echo "# $(case_name 2>/dev/null || echo case)"; echo
+    echo "> ws が自動生成。編集しないでください ($(date '+%F %R'))"; echo
+    echo "## 進行中"; local id
+    for id in $(active_ids); do echo "- [[tasks/$id/task|$id]] $(meta_get "$id" title) $( [ -n "$(meta_get "$id" url)" ] && echo "([issue]($(meta_get "$id" url)))")"; done
+    echo; echo "## 直近の日報"; ls -1 "$VAULT/daily" 2>/dev/null | sort -r | head -7 | sed 's#^\(.*\)\.md$#- [[daily/\1]]#'
+    echo; echo "## 改善"; ls -1 "$VAULT/kaizen" 2>/dev/null | sort -r | head -5 | sed 's#^\(.*\)\.md$#- [[kaizen/\1]]#'
+  } > "$VAULT/Home.md"; }
+
+# =====================================================================
+# case: 案件の開始・同期・終了・復元 (ディストリ内で実行)
+# =====================================================================
+cmd_case() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    init)    case_init "$@";;
+    join)    case_join "$@";;
+    leave)   case_leave "$@";;
+    sync)    case_sync;;
+    status)  case_status;;
+    end)     case_end "$@";;
+    restore) case_restore "$@";;
+    *) die "usage: ws case {init <name>|join <name>|leave|sync|status|end [--dry-run]}";;
+  esac; }
+
+case_repo_default() { local o p; o=$(pget '.github.case_repo_owner'); p=$(pget '.github.case_repo_prefix'); echo "$o/${p:-case-}$1"; }
+
+case_init() { # ws case init <name> [--repo owner/name] [--existing]
+  need gh; need git
+  local name="${1:?usage: ws case init <name>}"; shift
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "name は [a-z0-9-]"
+  local repo="" existing=0
+  while [ $# -gt 0 ]; do case "$1" in --repo) repo="$2"; shift 2;; --existing) existing=1; shift;; *) die "unknown: $1";; esac; done
+  repo="${repo:-$(case_repo_default "$name")}"
+  [ -e "$CASE" ] && die "既に case があります ($CASE)。1ディストリ1案件です"
+  local tmpl; tmpl=$(pget '.github.case_template'); [ -n "$tmpl" ] || [ $existing -eq 1 ] || die "wsdeck.yaml に github.case_template がありません"
+  local vr=personal   # 案件 vault はツール由来なので個人アカウントで作る (case.yaml の vault_account: case で変更可)
+  accounts_sync
+  if [ $existing -eq 0 ]; then
+    info "create private repo $repo from template $tmpl"
+    gh_as "$vr" repo create "$repo" --private --template "$tmpl" >/dev/null
+    local i; for i in 1 2 3 4 5 6; do gh_as "$vr" repo view "$repo" --json name >/dev/null 2>&1 && break; sleep 2; done
+  fi
+  local host; host=$(pget '.github.host'); host=${host:-github.com}
+  for i in 1 2 3 4 5; do git clone -q "https://$host/$repo.git" "$CASE" 2>/dev/null && break; sleep 3; done
+  [ -d "$CASE/.git" ] || die "clone 失敗: $repo"
+  ident_apply "$CASE" personal
+  if [ -f "$CASE/case.yaml" ] && grep -q '^name: *CHANGE_ME' "$CASE/case.yaml"; then sed -i "s/^name: *CHANGE_ME.*/name: $name/" "$CASE/case.yaml"; fi
+  [ -d "$CASE/env" ] && find "$CASE/env" -name '*.tpl' -exec sed -i "s/wsdeck-case-CHANGE_ME/wsdeck-case-$name/g" {} +
+  echo "$name" > "$WS_ROOT/.case-name"
+  worklog_ensure
+  backup_keys_init "$name"
+  lock_write active ""          # この端末が作業中
+  vault_commit "init case $name"; repo_commit_push "$CASE" "init case $name"
+  info "case $name ready → case.yaml に orgs/repos を書いて ws case sync"
+}
+
+# worklog の履歴が案件の完全削除で書き換えられたら (= .wsdeck-purge-epoch が変わる)、古い履歴を捨てて取り直す。
+# 古い clone のまま push すると削除したデータが GitHub に戻ってしまうため。
+worklog_check_epoch() { [ -d "$WORKLOG/.git" ] || return 0
+  git -C "$WORKLOG" fetch -q origin 2>/dev/null || return 0
+  local up remote local_e; up=$(git -C "$WORKLOG" rev-parse --abbrev-ref '@{u}' 2>/dev/null) || return 0
+  remote=$(git -C "$WORKLOG" show "$up:.wsdeck-purge-epoch" 2>/dev/null || echo "")
+  local_e=$(cat "$WORKLOG/.wsdeck-purge-epoch" 2>/dev/null || echo "")
+  [ "$remote" = "$local_e" ] && return 0
+  worklog_resync; }
+worklog_resync() { # 未 commit の変更を退避 → 取り直し → 書き戻し → 古いオブジェクトを消す
+  local up tmp; up=$(git -C "$WORKLOG" rev-parse --abbrev-ref '@{u}'); tmp=$(mktemp -d)
+  warn "worklog の履歴が書き換えられています (案件の完全削除)。取り直します"
+  git -C "$WORKLOG" diff --binary HEAD > "$tmp/wip.patch" || true
+  git -C "$WORKLOG" reset -q --hard "$up"
+  [ -s "$tmp/wip.patch" ] && { git -C "$WORKLOG" apply --whole-file "$tmp/wip.patch" 2>/dev/null || warn "未 commit の変更の一部を戻せませんでした ($tmp/wip.patch)"; }
+  git -C "$WORKLOG" for-each-ref --format='%(refname)' refs/original/ | xargs -r -n1 git -C "$WORKLOG" update-ref -d
+  git -C "$WORKLOG" reflog expire --expire=now --all; git -C "$WORKLOG" gc -q --prune=now
+  local c; for c in "$WORKLOG"/cases/*/; do [ -d "$c" ] || continue
+    git -C "$WORKLOG" ls-files --error-unmatch "cases/$(basename "$c")" >/dev/null 2>&1 || rm -rf -- "${c:?}"; done
+  rm -rf -- "${tmp:?}"; info "worklog を取り直しました"; }
+worklog_ensure() {
+  [ -d "$WORKLOG/.git" ] && { worklog_check_epoch; git -C "$WORKLOG" pull -q --rebase --autostash || true; return 0; }
+  local w; w=$(pget '.github.worklog_repo'); [ -n "$w" ] || { warn "worklog_repo 未設定"; return 0; }
+  gh_as personal repo view "$w" >/dev/null 2>&1 || gh_as personal repo create "$w" --private >/dev/null
+  local host; host=$(pget '.github.host'); host=${host:-github.com}
+  git clone -q "https://$host/$w.git" "$WORKLOG" || die "worklog clone 失敗"
+  ident_apply "$WORKLOG" personal
+  mkdir -p "$WORKLOG"/{daily,growth,cases}
+  # 案件固有のものは cases/<name>/ の下だけに置く (完全削除で履歴ごと消せるように)。
+  # daily/ は複数案件を結合した提出用の日報で、各案件の cases/<name>/daily/ から毎回生成する (commit しない)
+  [ -f "$WORKLOG/.gitignore" ] || printf '/daily/\n' > "$WORKLOG/.gitignore"   # ルートの daily/ だけ (cases/*/daily/ は管理する)
+}
+
+org_repos_refresh() { # orgs.<owner>.all: true の owner について、リポ一覧を取り直す (ツール用リポ・案件 vault は除く)
+  local o role tools prefix cowner
+  prefix=$(pget '.github.case_repo_prefix'); prefix=${prefix:-case-}; cowner=$(pget '.github.case_repo_owner')
+  tools=$(pj | jq -c '[.github.framework_repo, .github.worklog_repo, .github.case_template, .github.upstream_repo] | map(select(. != null and . != ""))')
+  mkdir -p "$ORG_REPOS"
+  for o in $(y2j "$CASE_YAML" | jq -r '(.orgs // {}) | to_entries[] | select((.value // {}).all == true) | .key'); do
+    role=$(owner_role "$o") || die "owner '$o' のアカウントが決まりません (ws accounts sync)"
+    gh_as "$role" repo list "$o" --no-archived --limit 1000 --json name,defaultBranchRef \
+      | jq -c --arg o "$o" --argjson tools "$tools" --arg p "$prefix" --arg co "$cowner" '
+          [ .[] | {name, default_branch:(.defaultBranchRef.name // "main")}
+            | select(("\($o)/\(.name)" as $s | $tools | index($s)) == null)
+            | select(($o != $co) or (.name | startswith($p) | not)) ] | sort_by(.name)' > "$ORG_REPOS/$o.json.tmp" \
+      && mv "$ORG_REPOS/$o.json.tmp" "$ORG_REPOS/$o.json" || { rm -f "$ORG_REPOS/$o.json.tmp"; warn "リポ一覧を取得できません: $o (前回の一覧を使います)"; }
+  done
+  _CJ=""; }
+
+case_sync() { # case.yaml を反映: アカウント対応表・(all: true の) リポ一覧・ミラー・データ dir・ignore
+  accounts_sync
+  [ -n "$(cq '.github_account.login // empty')" ] || die "case.yaml に github_account (login/name/email) を書いてください"
+  org_repos_refresh
+  local a; for a in $(repo_names); do
+    # all: true で入ったリポのミラーは ws add で初めて使うときに作る (org の全リポを毎回 clone しない)。既にあれば更新
+    if [ "$(repo_get "$a" auto)" = true ] && [ ! -d "$(mirror_dir "$a")" ]; then continue; fi
+    cmd_mirror "$a"
+    local p; for p in $(repo_data "$a"); do mkdir -p "$DATA/$a/$p"; done
+  done
+  local id wt; for id in $(active_ids); do for wt in $(task_worktrees "$id"); do data_link "$wt"; done; done
+  toolchain_write
+  render_home; info "case synced: $(repo_names | tr '\n' ' ')"; }
+
+case_status() {
+  echo "case:    $(case_name)  ($(git -C "$CASE" remote get-url origin 2>/dev/null))"
+  echo "repos:"; cq '.repos[] | "  \(.alias)\t\(.org)/\(.name)\tdata=\((.data//[])|join(","))"'
+  echo "tasks:   $(active_ids | wc -l) active"
+  echo "disk:    $(du -sh "$MIRRORS" "$TASKS" "$DATA" 2>/dev/null | awk '{printf "%s %s  ", $2, $1}')"
+  [ -f "$STATE/last-backup" ] && echo "backup:  $(cat "$STATE/last-backup")" || echo "backup:  (未実行)"
+}
+
+# ---------------------------------------------------------------------
+# 案件終了 = 契約終了 + 契約元からの全データ削除要求。手元・GitHub・R2・worklog から案件のデータを消し、
+# 削除報告書 (契約元に提出できる形) を Windows 側に残す。復元はできなくなる。
+# ---------------------------------------------------------------------
+case_end() { # ws case end [--dry-run] [--yes] [--force-devices]
+  local dry=0 force_dev=0
+  while [ $# -gt 0 ]; do case "$1" in --dry-run) dry=1;; --yes) WS_YES=1;; --force-devices) force_dev=1;; *) die "unknown: $1";; esac; shift; done
+  local name repo; name=$(case_name)
+  repo=$(git -C "$CASE" remote get-url origin | sed -E 's#\.git$##; s#:#/#g' | awk -F/ '{print $(NF-1)"/"$NF}')
+  git -C "$VAULT" pull -q --rebase --autostash || die "vault の pull に失敗"
+  info "1/8 前提の確認"
+  local id p bad=0
+  for id in $(active_ids); do warn "active なタスク: $id (成果物を契約元のリポへ push 済みか確認し ws close)"; bad=1; done
+  [ -z "$(ls "$HO_DIR/pending" 2>/dev/null)" ] || { warn "未 pull の handoff があります (ws handoff pull か ws handoff gc --abandon)"; bad=1; }
+  local l; l=$(lock_read); [ "$(jq -r '.device // ""' <<<"$l")" = "$DEVICE" ] || [ -z "$(jq -r '.device // ""' <<<"$l")" ] || { warn "ロックは端末 $(jq -r .device <<<"$l") です"; bad=1; }
+  # 参加している他の端末は、先にその端末で ws case leave を済ませている必要がある
+  local devs other=""; devs=$(awk '{print $2}' "$HO_DIR/recipients" 2>/dev/null | sort -u)
+  for p in $devs; do [ "$p" = "$DEVICE" ] && continue; [ -f "$HO_DIR/left/$p" ] || other="$other $p"; done
+  if [ -n "$other" ]; then
+    if [ $force_dev -eq 1 ]; then warn "未退出の端末:$other (--force-devices。各端末のディストリを必ず手で削除すること)"
+    else warn "未退出の端末:$other → その端末で ws case leave、Windows で wsdeck.ps1 case-remove $name"; bad=1; fi; fi
+  [ $bad -eq 0 ] || die "前提を満たしていません (上記)"
+  info "2/8 削除対象の棚卸し"
+  backup_env
+  local r2url; r2url=$(r2_rclone_path "$name")
+  local r2n; r2n=$(r2_count "$r2url"); local snapn; snapn=$(restic snapshots --json 2>/dev/null | jq 'length' || echo "?")
+  local wl_hits; wl_hits=$(git -C "$WORKLOG" log --all --oneline -- "cases/$name" 2>/dev/null | wc -l)
+  local fw_hits; fw_hits=$(framework_scan "$name")
+  cat <<EOF2
+  案件:            $name
+  GitHub (vault):  $repo
+  R2:              $r2url  (オブジェクト $r2n 件 / スナップショット $snapn 件)
+  worklog:         cases/$name/  (関係するコミット $wl_hits 件 → 履歴ごと書き換え)
+  wsdeck-private:  案件を示す語の出現 $(grep -c . <<<"$fw_hits" || true) 件 (自動では消さない。報告書に列挙)
+  この端末:        $DEVICE の WSL ディストリ一式 (最後に Windows 側で case-remove)
+  他の端末:        ${devs:-$DEVICE}
+EOF2
+  [ $dry -eq 1 ] && { info "dry-run: ここまで"; return 0; }
+  confirm "$name を完全削除" "案件 $name のデータを GitHub・R2・worklog から完全に削除します。元に戻せません。"
+  local report; report=$(report_path "$name"); mkdir -p "$(dirname "$report")"
+  local results=()
+  info "3/8 R2 のバックアップを削除"
+  if r2_purge "$r2url"; then results+=("R2 バックアップ|$r2url|削除 ($r2n 件)|削除後の一覧 0 件を確認"); else results+=("R2 バックアップ|$r2url|**失敗**|要再実行: ws case end"); fi
+  info "4/8 worklog から案件の履歴を削除 (履歴の書き換え + force push)"
+  if worklog_purge "$name"; then results+=("worklog|cases/$name/ (全履歴)|削除|新規 clone で該当コミット 0 件を確認"); else results+=("worklog|cases/$name/|**失敗**|要確認"); fi
+  info "5/8 GitHub の案件 vault を削除"
+  local dr; dr=$(vault_role); [ "$dr" = personal ] && dr="admin"
+  if gh_as "$dr" repo delete "$repo" --yes; then
+    gh_as "$(vault_role)" repo view "$repo" >/dev/null 2>&1 && results+=("案件 vault|$repo|**削除できず**|要確認") || results+=("案件 vault|GitHub $repo|削除|API で存在しないことを確認")
+  else results+=("案件 vault|$repo|**失敗**|gh auth refresh -s delete_repo --user $(role_login "$(vault_role)") の後に再実行"); fi
+  if is_op; then info "5b/8 1Password の案件 vault を削除 ($(case_op_vault))"
+    if secrets_case_purge "$name"; then results+=("1Password|$(case_op_vault) ($(op_acct_case || true))|削除|vault (共有 vault の場合は案件タグの項目) が無いことを確認")
+    else results+=("1Password|$(case_op_vault)|**失敗**|1Password アプリで vault を削除 (ゴミ箱も空に)"); fi
+    secrets_lock 2>/dev/null; fifo_stop_all; fi
+  info "6/8 削除報告書を作成"
+  deletion_report "$name" "$repo" "$devs" "$fw_hits" "${results[@]}" > "$report"
+  info "7/8 この端末の印"
+  date '+%F %T' > "$WS_ROOT/.ended"
+  info "8/8 残り: Windows で wsdeck.ps1 case-remove $name (ディストリ・Obsidian の clone・Windows Terminal 設定を削除)"
+  echo "削除報告書: $report"; }
+
+case_leave() { # ws case leave [--yes]   この端末を案件から外す (案件の削除前に、ロックを持たない参加端末で実行)
+  [ "${1:-}" = --yes ] && WS_YES=1
+  git -C "$VAULT" pull -q --rebase --autostash || die "vault の pull に失敗"
+  local l; l=$(lock_read)
+  [ "$(jq -r '.device // ""' <<<"$l")" != "$DEVICE" ] || [ "$(jq -r '.status // ""' <<<"$l")" != active ] || die "この端末がロックを持っています。作業を残すなら ws handoff push してから"
+  local id p; for id in $(active_ids); do for p in $(task_worktrees "$id"); do check_clean "$p" || die "未保存の作業: $p"; done; done
+  confirm "$(case_name)" "この端末 ($DEVICE) を案件から外します。この後 Windows で wsdeck.ps1 case-remove $(case_name)"
+  mkdir -p "$HO_DIR/left"; date '+%F %T' > "$HO_DIR/left/$DEVICE"
+  git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "device $DEVICE left"; git -C "$VAULT" push -q || die "vault の push に失敗"
+  date '+%F %T' > "$WS_ROOT/.ended"; is_op && { secrets_lock 2>/dev/null; fifo_stop_all; }
+  info "退出しました。Windows で: wsdeck.ps1 case-remove $(case_name)"; }
+
+case_restore() { # 進行中の案件で端末を失ったとき: 新しい端末で参加 → ロックを奪って最新状態から再開
+  info "終了 (完全削除) した案件は復元できません。進行中の案件の復旧は: wsdeck.ps1 case-restore <name> (= case join + handoff pull --takeover)"; }
+
+# ---------- R2 (rclone で prefix ごと削除。restic には「リポジトリ削除」が無いため) ----------
+r2_rclone_path() { local bucket prefix; bucket=$(pget '.r2.bucket'); prefix=$(pget '.r2.prefix'); echo "r2:$bucket/${prefix:-cases}/$1"; }
+r2_env() { # backup_env の鍵を rclone 用の環境変数に
+  backup_env; local acct jur; acct=$(pget '.r2.account_id'); jur=$(pget '.r2.jurisdiction')
+  export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_ACL=private
+  export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+  export RCLONE_CONFIG_R2_ENDPOINT="https://$acct${jur:+.$jur}.r2.cloudflarestorage.com"; }
+r2_count() { need rclone; r2_env; rclone lsf -R --files-only "$1" 2>/dev/null | wc -l; }
+r2_purge() { need rclone; r2_env; rclone purge "$1" 2>/dev/null || true
+  [ "$(rclone lsf -R --files-only "$1" 2>/dev/null | wc -l)" -eq 0 ] || return 1
+  rm -rf -- "$HOME/.cache/restic"; return 0; }
+
+# ---------- worklog (案件の path を全履歴から除去して force push) ----------
+worklog_purge() { local name="$1"; [ -d "$WORKLOG/.git" ] || return 0
+  command -v git-filter-repo >/dev/null || git filter-repo --version >/dev/null 2>&1 || die "git-filter-repo がありません (apt install git-filter-repo)"
+  repo_commit_push "$WORKLOG" "before purge" >/dev/null 2>&1 || true
+  local url tmp; url=$(git -C "$WORKLOG" remote get-url origin); tmp=$(mktemp -d)
+  git clone -q --no-local "$url" "$tmp/w" || { rm -rf -- "${tmp:?}"; return 1; }
+  if [ -n "$(git -C "$tmp/w" log --all --oneline -- "cases/$name")" ]; then
+    local flags=(--invert-paths --path "cases/$name/")
+    git -C "$tmp/w" filter-repo -h 2>&1 | grep -q -- --sensitive-data-removal && flags=(--sensitive-data-removal "${flags[@]}")
+    (cd "$tmp/w" && git filter-repo --quiet "${flags[@]}") || { rm -rf -- "${tmp:?}"; return 1; }
+  fi
+  date +%s > "$tmp/w/.wsdeck-purge-epoch"          # 他端末の古い clone に取り直しを促す印 (案件名は書かない)
+  ident_apply "$tmp/w" personal nossh; git -C "$tmp/w" add .wsdeck-purge-epoch; git -C "$tmp/w" commit -qm "purge"
+  git -C "$tmp/w" remote add origin "$url" 2>/dev/null || git -C "$tmp/w" remote set-url origin "$url"
+  git -C "$tmp/w" push -q --force --all origin && git -C "$tmp/w" push -q --force --tags origin || { rm -rf -- "${tmp:?}"; return 1; }
+  rm -rf -- "${tmp:?}"; git clone -q --no-local "$url" "$tmp/v"
+  local left; left=$(git -C "$tmp/v" log --all --oneline -- "cases/$name" | wc -l); rm -rf -- "${tmp:?}"
+  worklog_resync; [ "$left" -eq 0 ]; }
+
+framework_scan() { # wsdeck-private (自動では消さない) に案件を示す語が無いか: 案件名・org・リポ名・関係者 ID
+  local name="$1" terms t
+  terms=$( { echo "$name"; cq '.orgs|keys[]'; cq '.repos[]|.name'; cq '.people // {} | .[] | .github // empty'; } | awk 'length($0)>=4' | sort -u)
+  for t in $terms; do
+    git -C "$WSDECK_HOME" log --all -i -F -S"$t" --format="commit %h %s  [語: $t]" 2>/dev/null | head -5
+    gh_as personal pr list -R "$(pget '.github.framework_repo')" --state all --search "$t in:title,body" --json number,title \
+      -q ".[] | \"PR #\\(.number) \\(.title)  [語: $t]\"" 2>/dev/null | head -5
+  done | sort -u; }
+
+report_path() { # 削除報告書は Windows 側 (ディストリ削除後も残る) の Documents へ。WSDECK_REPORT_DIR があればそれを優先
+  local d="${WSDECK_REPORT_DIR:-}"
+  if [ -z "$d" ] && is_wsl && [ -x /mnt/c/Windows/System32/cmd.exe ]; then
+    d=$(wslpath "$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')" 2>/dev/null)/Documents/wsdeck-deletion; fi
+  [ -n "$d" ] && [ -d "$(dirname "$d")" ] || d="${WSDECK_REPORT_DIR:-$WS_ROOT/../wsdeck-deletion}"
+  echo "$d/$1-$(date +%Y%m%d-%H%M%S).md"; }
+
+deletion_report() { # deletion_report <name> <repo> <devices> <framework_hits> <result rows...>
+  local name="$1" repo="$2" devs="$3" fw="$4"; shift 4
+  cat <<EOF2
+# データ削除報告書: $name
+
+- 実施日時: $(date '+%Y-%m-%d %H:%M %Z')
+- 実施者: $(pget '.identity.name') (GitHub: $(personal_login) / 案件アカウント: $(case_login 2>/dev/null || echo -))
+- 実施端末: $DEVICE
+- 案件に参加していた端末: $(echo $devs)
+
+## 削除したもの
+
+| 対象 | 場所 | 結果 | 確認方法 |
+| --- | --- | --- | --- |
+EOF2
+  local r; for r in "$@"; do echo "| ${r//|/ | } |"; done
+  cat <<EOF2
+| 作業端末 (WSL ディストリ) | $(echo $devs) | 削除予定 | 各 PC で \`wsdeck.ps1 case-remove $name\` (ディストリの仮想ディスクごと登録解除) |
+| Obsidian 用 clone | 各 PC の %USERPROFILE%\\Obsidian\\case-$name | 削除予定 | 同上 (case-remove が削除) |
+| 作業ツリー・ミラー・データ・Docker・会話履歴・鍵 | 各ディストリ内 | 削除予定 | ディストリの登録解除で一括削除 |
+
+## 削除の対象外・残存しうるもの (手動で確認・対応)
+
+- [ ] GitHub は削除したリポジトリを 90 日間、所有者が復元できる状態で保持する (GitHub の仕様)。期限前の完全消去が必要なら GitHub Support に依頼する。
+- [ ] worklog の書き換え前のコミットは、GitHub 上のキャッシュに残りうる。必要なら GitHub Support に除去を依頼する。
+- [ ] 契約元のリポジトリに push したコード・PR・Issue コメントは契約元の管理下にあり、本手順の対象外。
+- [ ] AI サービス (Claude Code / Codex 等) の提供者側の会話データは、各サービスの保持ポリシーに従う。
+- [ ] ディスクの未上書き領域: Windows の全ディスク暗号化 (BitLocker 等) が有効であることを確認する。
+- [ ] 手作業でダウンロード・コピーしたファイル (Windows の Downloads、デスクトップ、チャット添付など) を確認・削除する。
+- [ ] 各 PC で case-remove を実行した日時を下に追記する。
+
+## wsdeck-private で案件を示す語が見つかった箇所 (要確認)
+
+$( [ -n "$fw" ] && sed 's/^/- /' <<<"$fw" || echo "- なし")
+
+## case-remove の実施記録
+
+| PC | 実施日時 | 実施者 |
+| --- | --- | --- |
+EOF2
+}
+
+# =====================================================================
+# toolchain (mise): 既定 = framework/toolchain/mise.toml、案件の既定 = case.yaml toolchain:
+#   → ~/work/mise.toml (~/work 配下すべてに効く)。リポ自身の .mise.toml 等が最優先
+# =====================================================================
+toolchain_write() {
+  [ -f "$CASE_YAML" ] || return 0
+  local n; n=$(cq '(.toolchain // {}) | length')
+  if [ "$n" -eq 0 ]; then rm -f -- "${WS_ROOT:?}/mise.toml"; return 0; fi
+  { echo "# ws case sync が case.yaml の toolchain: から生成。手で編集しない"; echo "[tools]"
+    cq '.toolchain | to_entries[] | "\(.key|tojson) = \(.value|tostring|tojson)"'; } > "$WS_ROOT/mise.toml"
+  command -v mise >/dev/null && (cd "$WS_ROOT" && mise trust -q "$WS_ROOT/mise.toml" >/dev/null 2>&1 || true); return 0; }
+
+cmd_toolchain() { case "${1:-status}" in
+  status)  need mise; (cd "${2:-$WS_ROOT}" && mise ls --current);;
+  install) need mise; toolchain_write; (cd "$WS_ROOT" && mise install);;
+  update)  need mise; (cd "$WS_ROOT" && mise upgrade) && info "lts / latest 指定のものを更新しました";;
+  which)   need mise; (cd "${2:?usage: ws toolchain which <dir>}" && mise ls --current);;
+  doctor)  "$WSDECK_HOME/toolchain/frameworks.sh" --check;;              # Laravel / Rails / Spring Boot の準備状況
+  frameworks) "$WSDECK_HOME/toolchain/frameworks.sh";;                   # 付随ツールの導入・更新
+  *) die "usage: ws toolchain {status [dir]|install|update|which <dir>|doctor|frameworks}";; esac; }
+
+# =====================================================================
+# docker: 既定は rootless (ディストリごとに独立したネットワーク名前空間)。
+#   WSL2 の全ディストリは同じネットワーク名前空間を共有するため、rootful の dockerd を
+#   複数案件で同時に動かすと iptables / docker0 が衝突する。rootful は全ディストリで1つだけ (ロック)。
+# =====================================================================
+DOCKER_LOCK="${WSDECK_DOCKER_LOCK:-/mnt/wsl/wsdeck-docker-rootful.lock}"   # /mnt/wsl は全ディストリ共有
+distro_name() { echo "${WSL_DISTRO_NAME:-$(hostname)}"; }
+cmd_docker() { case "${1:-status}" in
+  setup) # rootless を有効化 (初回起動時)
+    command -v dockerd-rootless-setuptool.sh >/dev/null || die "docker-ce-rootless-extras が入っていません (base-setup.sh)"
+    sudo loginctl enable-linger "${USER:-$(id -un)}" || true          # ログインしていなくても user サービスを動かす
+    dockerd-rootless-setuptool.sh install --force >/dev/null
+    systemctl --user enable --now docker
+    docker context use rootless >/dev/null 2>&1 || true
+    info "rootless docker ready: $(docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -o rootless || echo '?')";;
+  status)
+    echo "context: $(docker context show 2>/dev/null)"
+    systemctl --user is-active docker >/dev/null 2>&1 && echo "rootless: active" || echo "rootless: inactive"
+    systemctl is-active docker >/dev/null 2>&1 && echo "rootful:  active (この distro)" || echo "rootful:  inactive"
+    [ -f "$DOCKER_LOCK" ] && echo "rootful lock: $(cat "$DOCKER_LOCK")";;
+  rootful) # 一時的に rootful が必要なとき (--net=host・特殊なネットワーク等)。全ディストリで1つだけ
+    if [ -f "$DOCKER_LOCK" ] && [ "$(cut -d' ' -f1 "$DOCKER_LOCK")" != "$(distro_name)" ]; then
+      die "rootful docker は $(cat "$DOCKER_LOCK") が使用中。そちらで ws docker rootless に戻してから"; fi
+    echo "$(distro_name) $(date '+%F %T')" > "$DOCKER_LOCK"
+    systemctl --user stop docker 2>/dev/null || true
+    sudo systemctl start docker && docker context use default >/dev/null && info "rootful (排他) に切替。終わったら ws docker rootless";;
+  rootless)
+    sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+    [ -f "$DOCKER_LOCK" ] && [ "$(cut -d' ' -f1 "$DOCKER_LOCK")" = "$(distro_name)" ] && rm -f -- "$DOCKER_LOCK"
+    systemctl --user start docker && docker context use rootless >/dev/null && info "rootless に戻しました";;
+  volumes-export) # case.yaml docker.backup_volumes を data/_docker-volumes へ (バックアップ前に呼ばれる)
+    command -v docker >/dev/null || return 0
+    local v out="$DATA/_docker-volumes"; mkdir -p "$out"
+    for v in $(cq '.docker.backup_volumes // [] | .[]'); do
+      docker volume inspect "$v" >/dev/null 2>&1 || { warn "volume なし: $v"; continue; }
+      docker run --rm -v "$v:/v:ro" -v "$out:/b" alpine tar czf "/b/$v.tgz" -C /v . && info "exported volume $v"
+    done;;
+  volume-restore) # ws docker volume-restore <volume>
+    local v="${2:?usage: ws docker volume-restore <volume>}" f="$DATA/_docker-volumes/${2:-x}.tgz"
+    [ -f "$f" ] || die "なし: $f (先に ws restore data)"
+    docker volume create "$v" >/dev/null; docker run --rm -v "$v:/v" -v "$DATA/_docker-volumes:/b:ro" alpine tar xzf "/b/$v.tgz" -C /v && info "restored volume $v";;
+  *) die "usage: ws docker {setup|status|rootful|rootless|volumes-export|volume-restore <vol>}";; esac; }
+
+# =====================================================================
+# mirror
+# =====================================================================
+cmd_mirror() {
+  need git; local repos=("$@"); [ ${#repos[@]} -eq 0 ] && mapfile -t repos < <(repo_names)
+  local a m
+  for a in "${repos[@]}"; do
+    repo_exists "$a" || die "case.yaml に '$a' がありません"
+    m=$(mirror_dir "$a"); mkdir -p "$(dirname "$m")"
+    if [ ! -d "$m" ]; then
+      info "clone $(repo_slug "$a") (bare, blob:none)"
+      git clone -q --bare --filter=blob:none "$(repo_url "$a")" "$m"
+      git -C "$m" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+      git -C "$m" config fetch.prune true
+    fi
+    ident_apply "$m" case            # worktree はミラーの設定を継承する
+    git -C "$m" fetch -q origin || warn "fetch 失敗 ($a)"
+    local ex="$m/info/exclude" pat; mkdir -p "$m/info"; touch "$ex"
+    for pat in /.ws-env.sha $(cq --arg a "$a" '.repos[$a].env[]? | select(.dst) | "/"+.dst') $(repo_data "$a" | sed 's#^#/#; s#/*$##'); do
+      grep -qxF "$pat" "$ex" || echo "$pat" >> "$ex"; done
+  done; }
+
+cmd_mirror_rm() {
+  local a="${1:?}"; [ "${2:-}" = --yes ] && WS_YES=1
+  local m; m=$(mirror_dir "$a"); [ -d "$m" ] || die "mirror がありません: $a"
+  git -C "$m" worktree prune
+  local used; used=$(git -C "$m" worktree list --porcelain | awk '/^worktree /{print $2}' | grep -vx "$m" || true)
+  [ -z "$used" ] || die "使用中の worktree があります: $used"
+  confirm "$a" "mirror $a を削除します。"; rm -rf -- "${m:?}"; info "removed mirror $a"; }
+
+# =====================================================================
+# tasks
+# =====================================================================
+render() { local t="$1" id="$2"
+  sed -e "s#{{id}}#$id#g" -e "s#{{title}}#$(meta_get "$id" title | sed 's/[#&]/\\&/g')#g" -e "s#{{kind}}#$(meta_get "$id" kind)#g" \
+      -e "s#{{issue}}#$(meta_get "$id" issue)#g" -e "s#{{url}}#$(meta_get "$id" url)#g" -e "s#{{date}}#$(today)#g" \
+      -e "s#{{root}}#$WS_ROOT#g" -e "s#{{case}}#$(case_name)#g" "$t"; }
+tmpl() { [ -f "$VAULT/templates/$1" ] && echo "$VAULT/templates/$1" || echo "$WSDECK_HOME/templates/$1"; }
+
+init_task() {
+  local id="$1" kind="$2" title="$3" issue="$4" url="$5"
+  task_exists "$id" && die "task '$id' は既に存在します"
+  local v="$VAULT/tasks/$id"; mkdir -p "$v"/{adr,notes,drafts,assets,logs,comments} "$TASKS/$id"
+  jq -n --arg id "$id" --arg k "$kind" --arg t "$title" --arg i "$issue" --arg u "$url" --arg d "$(today)" \
+    '{id:$id, kind:$k, title:$t, issue:$i, url:$u, status:"active", created:$d, closed:"", repos:[], mentions:[]}' > "$v/task.json"
+  { echo "---"; echo "id: $id"; echo "kind: $kind"; echo "status: active"; echo "created: $(today)"; [ -n "$url" ] && echo "issue: \"$url\""; echo "---"
+    echo; echo "# $title"; echo; echo "## ゴール"; echo; echo "## 背景・メモ"; echo
+    echo "## リンク"; echo "- [[tasks/$id/journal|journal]]"; } > "$v/task.md"
+  printf '# journal %s\n' "$id" > "$v/journal.md"
+  ln -sfn "$v" "$TASKS/$id/_vault"
+  render "$(tmpl task-CLAUDE.md)" "$id" > "$TASKS/$id/CLAUDE.md"
+  info "created task $id"; }
+
+cmd_new() { # ws new <alias#N | org/repo#N | issue-url> [--repos a,b]
+  need gh; local ref="${1:?usage: ws new <alias#N>}"; shift; local extra=""; [ "${1:-}" = --repos ] && extra="$2"
+  local slug num key
+  if [[ "$ref" =~ /([^/]+/[^/]+)/issues/([0-9]+) ]]; then slug="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"
+  elif [[ "$ref" =~ ^([^#]+)#([0-9]+)$ ]]; then slug="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"
+  else die "参照形式が不正: $ref"; fi
+  if [[ "$slug" == */* ]]; then key=$(repo_by_slug "$slug"); [ -n "$key" ] || die "case.yaml に $slug がありません"
+  else key="$slug"; repo_exists "$key" || die "case.yaml に '$key' がありません"; slug=$(repo_slug "$key"); fi
+  local js; js=$(gh_as case issue view "$num" -R "$slug" --json title,url)
+  local id="${key}-${num}"
+  init_task "$id" issue "$(jq -r .title <<<"$js")" "$slug#$num" "$(jq -r .url <<<"$js")"
+  cmd_add "$id" "$key" >/dev/null
+  local r; IFS=, read -ra rs <<<"$extra"; for r in "${rs[@]}"; do [ -n "$r" ] && cmd_add "$id" "$r" >/dev/null; done
+  echo "$id"; }
+
+cmd_q() { # ws q <slug> [--repos a,b] [--title t]
+  local slug="${1:?usage: ws q <slug>}"; shift
+  [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || die "slug は [a-z0-9-] 31文字以内"
+  local rlist="" title="$slug"
+  while [ $# -gt 0 ]; do case "$1" in --repos) rlist="$2"; shift 2;; --title) title="$2"; shift 2;; *) die "unknown: $1";; esac; done
+  local id; id="q-$(date +%y%m%d)-$slug"; init_task "$id" quick "$title" "" ""
+  local r; IFS=, read -ra rs <<<"$rlist"; for r in "${rs[@]}"; do [ -n "$r" ] && cmd_add "$id" "$r" >/dev/null; done
+  echo "$id"; }
+
+cmd_promote() { need gh; local id="$1" ref="$2"; require_task "$id"
+  [[ "$ref" =~ ^([^#]+)#([0-9]+)$ ]] || die "usage: ws promote <id> <alias#N>"
+  local slug="${BASH_REMATCH[1]}" num="${BASH_REMATCH[2]}"; [[ "$slug" == */* ]] || slug=$(repo_slug "$slug")
+  local js; js=$(gh_as case issue view "$num" -R "$slug" --json title,url)
+  meta_set "$id" --arg i "$slug#$num" --arg u "$(jq -r .url <<<"$js")" '.kind="issue" | .issue=$i | .url=$u'; info "$id -> $slug#$num"; }
+
+cmd_mention() { local id="$1"; shift; require_task "$id"; local n
+  for n in "$@"; do if [[ "$n" == -* ]]; then meta_set "$id" --arg n "${n#-}" '.mentions -= [$n]'
+    else meta_set "$id" --arg n "$n" '.mentions = (.mentions + [$n] | unique)'; fi; done; meta_get "$id" mentions; }
+
+data_link() { # worktree 内のデータパスを data/<alias>/<path> へのシンボリックリンクにする
+  local wt="$1" a; a=$(wt_repo "$wt"); local p
+  for p in $(repo_data "$a"); do
+    p="${p%/}"; mkdir -p "$DATA/$a/$p" "$(dirname "$wt/$p")"
+    if [ -L "$wt/$p" ]; then continue
+    elif [ -e "$wt/$p" ]; then warn "$wt/$p が実体で存在します (追跡ファイルなら data: から外してください)"
+    else ln -s "$DATA/$a/$p" "$wt/$p"; fi
+  done; }
+
+cmd_add() { # ws add <id> <alias>[@lane] [--base REF] [--branch NAME] [--detach]
+  need git; local id="$1" spec="$2"; shift 2; require_task "$id"
+  local repo="${spec%%@*}" lane=""; [[ "$spec" == *@* ]] && lane="${spec#*@}"
+  repo_exists "$repo" || die "case.yaml に '$repo' がありません"
+  local base="" branch="" detach=0
+  while [ $# -gt 0 ]; do case "$1" in --base) base="$2"; shift 2;; --branch) branch="$2"; shift 2;; --detach) detach=1; shift;; *) die "unknown: $1";; esac; done
+  local m; m=$(mirror_dir "$repo"); [ -d "$m" ] || cmd_mirror "$repo"
+  git -C "$m" fetch -q origin || warn "fetch 失敗 ($repo)"
+  base="${base:-origin/$(default_branch "$repo")}"; branch="${branch:-$id${lane:+-$lane}}"
+  local path="$TASKS/$id/$spec"
+  [ -e "$path" ] && { info "exists: $path"; echo "$path"; return; }
+  if [ $detach -eq 1 ]; then git -C "$m" worktree add --detach "$path" "$base" >&2
+  elif git -C "$m" show-ref --verify --quiet "refs/heads/$branch"; then git -C "$m" worktree add "$path" "$branch" >&2
+  elif git -C "$m" show-ref --verify --quiet "refs/remotes/origin/$branch"; then git -C "$m" worktree add -b "$branch" "$path" "origin/$branch" >&2
+  else git -C "$m" worktree add --no-track -b "$branch" "$path" "$base" >&2; fi
+  meta_set "$id" --arg s "$spec" '.repos = (.repos + [$s] | unique)'
+  env_sync_one "$path" || true; data_link "$path"
+  info "worktree: $path"; echo "$path"; }
+
+check_clean() { local p="$1" ok=0
+  [ -n "$(git -C "$p" status --porcelain 2>/dev/null | grep -v '^?? .ws-env.sha$' || true)" ] && { warn "未コミットの変更: $p"; ok=1; }
+  local br; br=$(git -C "$p" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ -n "$br" ]; then local n
+    if git -C "$p" rev-parse --verify --quiet "origin/$br" >/dev/null; then n=$(git -C "$p" rev-list --count "origin/$br..HEAD")
+      [ "$n" -gt 0 ] && { warn "未push $n commit: $p"; ok=1; }
+    else n=$(git -C "$p" rev-list --count "origin/$(default_branch "$(wt_repo "$p")")..HEAD" 2>/dev/null || echo 0)
+      [ "$n" -gt 0 ] && { warn "リモート未作成ブランチに $n commit: $p ($br)"; ok=1; }; fi
+  fi; return $ok; }
+
+cmd_rm() { local id="$1" spec="$2" force="${3:-}" path="$TASKS/$1/$2"
+  [ -e "$path" ] || die "no worktree: $path"
+  check_clean "$path" || [ "$force" = --force ] || die "失うものがあります (--force で強制)"
+  git -C "$(mirror_dir "$(wt_repo "$path")")" worktree remove --force "$path"
+  meta_set "$id" --arg s "$spec" '.repos -= [$s]'; }
+
+# ---------- env (1Password / sops。配り方は run | fifo | file) ----------
+env_sync_one() { local p="$1" repo; repo=$(wt_repo "$p")
+  local n; n=$(repo_env_n "$repo"); [ "$n" -gt 0 ] || return 0
+  local i dst del tmp st; : > "$p/.ws-env.sha.tmp"
+  for ((i=0; i<n; i++)); do
+    dst=$(ef "$repo" "$i" dst); del=$(env_deliver "$repo" "$i")
+    if env_needs_exception "$repo" "$i"; then st=$(env_exception_state "$repo" "$i")
+      if [ "$st" != ok ]; then warn "$repo:${dst:-env[$i]} は例外申告が無効 ($st): 配布しません (case.yaml の exception / ws secrets audit)"
+        [ -n "$dst" ] && [ -f "$p/$dst" ] && [ ! -p "$p/$dst" ] && grep -q "^$dst " "$p/.ws-env.sha" 2>/dev/null && { rm -f -- "${p:?}/${dst:?}"; warn "失効した例外の平文 $p/$dst を削除"; }
+        continue; fi; fi
+    case "$del" in
+      run) continue;;                                   # ws run が都度注入する。何も書かない
+      fifo) [ -n "$dst" ] || { warn "$repo env[$i]: fifo には dst が必要"; continue; }; fifo_start "$p" "$repo" "$i"; echo "$dst fifo" >> "$p/.ws-env.sha.tmp";;
+      file) [ -n "$dst" ] || { warn "$repo env[$i]: file には dst が必要"; continue; }
+        tmp=$(mktemp); chmod 600 "$tmp"
+        if env_render "$repo" "$i" > "$tmp"; then mkdir -p "$(dirname "$p/$dst")"; install -m 600 "$tmp" "$p/$dst"; echo "$dst $(env_src_sha "$repo" "$i")" >> "$p/.ws-env.sha.tmp"
+        else warn "env の取得に失敗: $repo:$dst"; fi; rm -f -- "$tmp";;
+      *) warn "$repo env[$i]: deliver は run|fifo|file";;
+    esac
+  done; mv "$p/.ws-env.sha.tmp" "$p/.ws-env.sha"; }
+
+cmd_env() { local sub="${1:-}"; shift || true
+  case "$sub" in
+    sync) local ids=("$@") id p; [ ${#ids[@]} -eq 0 ] && mapfile -t ids < <(active_ids)
+      for id in "${ids[@]}"; do for p in $(task_worktrees "$id"); do env_sync_one "$p" && info "env: $p"; done; done ;;
+    serve) case "${1:-start}" in   # fifo の配り手だけを (再) 起動する。値は読まれた瞬間に 1Password から取る
+        start) local id p repo n i; for id in $(active_ids); do for p in $(task_worktrees "$id"); do repo=$(wt_repo "$p"); n=$(repo_env_n "$repo")
+            for ((i=0; i<n; i++)); do [ "$(env_deliver "$repo" "$i")" = fifo ] && fifo_start "$p" "$repo" "$i"; done; done; done ;;
+        stop) fifo_stop_all;; *) die "usage: ws env serve {start|stop}";; esac ;;
+    edit) need sops; age_env; local f="$SECRETS/$1.enc"; mkdir -p "$(dirname "$f")"
+      (cd "$SECRETS" && sops --input-type dotenv --output-type dotenv "$f"); info "配布: ws env sync" ;;
+    import) need sops; age_env; local f="$SECRETS/$1.enc"; mkdir -p "$(dirname "$f")"
+      (cd "$SECRETS" && sops -e --input-type dotenv --output-type dotenv "$2" > "$f"); info "imported -> secrets/$1.enc"
+      is_op && info "backend=op では 1Password への移行を推奨: 値を 1Password に登録し、op:// 参照のテンプレを vault に置いて from: op へ" ;;
+    rm) [ "${2:-}" = --yes ] && WS_YES=1
+      local f="$SECRETS/$1.enc" repo="${1%%/*}" name="${1#*/}" id p dst; [ -f "$f" ] || die "なし: secrets/$1.enc"
+      dst=$(cq --arg r "$repo" --arg s "$name" '.repos[$r].env[]? | select(.src==$s) | .dst')
+      confirm "$1" "secrets/$1.enc と配布済み ${dst:-(なし)} を削除します。"
+      rm -f -- "${SECRETS:?}/${1:?}.enc"
+      if [ -n "$dst" ]; then for id in $(active_ids); do for p in $(task_worktrees "$id"); do
+        [ "$(wt_repo "$p")" = "$repo" ] && rm -f -- "${p:?}/${dst:?}"; done; done; fi ;;
+    status) local id p dst sh cur repo i n
+      for id in $(active_ids); do for p in $(task_worktrees "$id"); do repo=$(wt_repo "$p"); n=$(repo_env_n "$repo")
+        for ((i=0; i<n; i++)); do dst=$(ef "$repo" "$i" dst "(env[$i])")
+          case "$(env_deliver "$repo" "$i")" in
+            run)  echo "run      $p ($dst: ws run -- <cmd> で注入)";;
+            fifo) [ -p "$p/$dst" ] && echo "fifo     $p/$dst" || echo "MISSING  $p/$dst (fifo)";;
+            file) sh=$(awk -v d="$dst" '$1==d{print $2}' "$p/.ws-env.sha" 2>/dev/null); cur=$(env_src_sha "$repo" "$i")
+              if [ -z "$sh" ]; then echo "MISSING  $p/$dst"; elif [ "$sh" = "$cur" ]; then echo "ok       $p/$dst (平文)"; else echo "STALE    $p/$dst"; fi;;
+          esac; done; done; done ;;
+    *) die "usage: ws env {sync|serve [start|stop]|edit <alias>/<name>|import <alias>/<name> <file>|rm <alias>/<name>|status}" ;;
+  esac; }
+
+# ---------- data ----------
+cmd_data() { local sub="${1:-ls}"; shift || true
+  case "$sub" in
+    ls) local a p; for a in $(repo_names); do for p in $(repo_data "$a"); do printf '%-12s %-24s %s\n' "$a" "$p" "$(du -sh "$DATA/$a/$p" 2>/dev/null | cut -f1)"; done; done ;;
+    scan) # ignore されていない大きなファイルを検出 (誤コミット防止)
+      local lim="${1:-20M}" id p; for id in $(active_ids); do for p in $(task_worktrees "$id"); do
+        git -C "$p" ls-files --others --exclude-standard -z | (cd "$p" && xargs -0 -r find 2>/dev/null -maxdepth 0 -size +"$lim") | sed "s#^#$p/#"
+        git -C "$p" diff --cached --name-only -z | (cd "$p" && xargs -0 -r find 2>/dev/null -maxdepth 0 -size +"$lim") | sed "s#^#STAGED $p/#"
+      done; done ;;
+    *) die "usage: ws data {ls|scan [SIZE]}" ;;
+  esac; }
+
+# =====================================================================
+# backup / restore (restic → Cloudflare R2)
+# =====================================================================
+restic_repo_url() { local acct bucket prefix jur; acct=$(pget '.r2.account_id'); bucket=$(pget '.r2.bucket'); prefix=$(pget '.r2.prefix'); jur=$(pget '.r2.jurisdiction')
+  [ -n "$acct" ] && [ -n "$bucket" ] || die "wsdeck.yaml に r2.account_id / r2.bucket がありません"
+  echo "s3:https://$acct${jur:+.$jur}.r2.cloudflarestorage.com/$bucket/${prefix:-cases}/$1"; }
+
+backup_env() { # R2 鍵と restic パスワードを環境変数へ (sops で復号)
+  need restic; [ -n "${RESTIC_PASSWORD:-}" ] && return 0
+  if is_op; then   # 1Password から直接 (プロセスの環境変数にだけ載る)
+    AWS_ACCESS_KEY_ID=$(secret_read "$(ref_r2_id)" "$(op_acct_personal)") || die "R2 の鍵を 1Password から取得できません ($(ref_r2_id))"
+    AWS_SECRET_ACCESS_KEY=$(secret_read "$(ref_r2_secret)" "$(op_acct_personal)") || die "R2 の鍵を 1Password から取得できません"
+    RESTIC_PASSWORD=$(secret_read "$(ref_restic)" "$(op_acct_case)") || die "restic のパスワードを 1Password から取得できません ($(ref_restic))"
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD
+    export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-$(restic_repo_url "$(cat "$WS_ROOT/.case-name" 2>/dev/null || case_name)")}" AWS_DEFAULT_REGION=auto
+    return 0; fi
+  local f="$SECRETS/_backup.env.enc"; [ -f "$f" ] || die "secrets/_backup.env.enc がありません (ws case init で作成)"
+  set -a; eval "$(sops -d --input-type dotenv --output-type dotenv "$f")"; set +a
+  export RESTIC_REPOSITORY="${RESTIC_REPOSITORY:-$(restic_repo_url "$(cat "$WS_ROOT/.case-name" 2>/dev/null || case_name)")}"
+  export AWS_DEFAULT_REGION=auto; }
+
+# 暗号化の宛先 = この案件に参加している全端末の鍵 (vault の .handoff/recipients) + 復旧用マスター鍵
+my_pubkey() { local kf="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
+  if is_op; then age_env; local p; p=$(age_pub_from_env); [ -n "$p" ] && { echo "$p"; return; }; warn "1Password の age-key を読めません"; return 0; fi
+  [ -f "$kf" ] || { mkdir -p "$(dirname "$kf")"; age-keygen -o "$kf" 2>/dev/null; chmod 600 "$kf"; info "この端末の age 鍵を生成: $kf"; }
+  grep '^# public key:' "$kf" | tail -1 | awk '{print $4}'; }
+recipients() { { my_pubkey; [ -f "$HO_DIR/recipients" ] && grep -v '^#' "$HO_DIR/recipients" | awk '{print $1}'; pget '.age.master_recipient'; } | sed '/^$/d' | sort -u | paste -sd, -; }
+register_device() { mkdir -p "$HO_DIR"; local k; k=$(my_pubkey)
+  grep -q "^$k $DEVICE " "$HO_DIR/recipients" 2>/dev/null || echo "$k $DEVICE $(today)" >> "$HO_DIR/recipients"; }
+sops_sync() { # .sops.yaml を現在の宛先で作り直し、宛先が変わっていれば全 .enc を付け替える
+  mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; age_env
+  [ -n "$(pget '.age.master_recipient')" ] || warn "wsdeck.yaml の age.master_recipient が未設定: ディストリ削除後に復号できなくなります"
+  local r cur=""; r=$(recipients); [ -f "$SECRETS/.sops.yaml" ] && cur=$(sed -n 's/^ *age: //p' "$SECRETS/.sops.yaml")
+  printf 'creation_rules:\n  - path_regex: .*\\.enc$\n    age: %s\n' "$r" > "$SECRETS/.sops.yaml"
+  if [ -n "$cur" ] && [ "$cur" != "$r" ] && command -v sops >/dev/null; then
+    find "$SECRETS" -name '*.enc' -print0 | (cd "$SECRETS" && xargs -0 -r -n1 sops updatekeys -y >/dev/null 2>&1) || warn "一部の秘密の付け替えに失敗"
+    info "秘密情報の宛先を更新 ($(tr ',' '\n' <<<"$r" | wc -l) 鍵)"; fi
+  # バックアップ鍵は vault にも置く (別端末が参加するときに必要。sops で暗号化済み)
+  [ -f "$SECRETS/_backup.env.enc" ] && [ -d "$VAULT" ] && { mkdir -p "$HO_DIR"; cp "$SECRETS/_backup.env.enc" "$HO_DIR/backup.env.enc"; }
+  return 0; }
+sops_init() { register_device; sops_sync; }
+
+backup_keys_init() { # 案件ごとの restic パスワードを生成し、R2 鍵とまとめて暗号化保存
+  local name="$1" f="$SECRETS/_backup.env.enc"
+  if is_op; then secrets_case_init; register_device; sops_sync; return 0; fi
+  [ -f "$f" ] && return 0
+  command -v sops >/dev/null || { warn "sops 未導入: バックアップ鍵は後で ws backup init"; return 0; }
+  mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; sops_init
+  local tmp; tmp=$(mktemp); chmod 600 "$tmp"
+  { echo "AWS_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-CHANGE_ME}"; echo "AWS_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-CHANGE_ME}"
+    echo "RESTIC_PASSWORD=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')"; } > "$tmp"
+  (cd "$SECRETS" && sops -e --input-type dotenv --output-type dotenv "$tmp" > "$f"); rm -f "$tmp"
+  info "secrets/_backup.env.enc を作成。R2 鍵が CHANGE_ME なら: ws env edit _backup.env"; }
+
+backup_paths() { case "$1" in
+  data)    echo "$DATA";;
+  records) echo "$CASE";;                       # .git ごと (= 案件リポ全履歴)
+  secrets) echo "$SECRETS";;                    # 暗号文のみ
+  state)   echo "$STATE";;                      # agmsg DB・イベントログ
+  *) die "unknown kind: $1 (data|records|secrets|state|all)";; esac; }
+
+cmd_backup() { # ws backup [data|records|secrets|state|all ...] [--tag T] | ls | check | prune | init
+  case "${1:-all}" in
+    ls)    backup_env; restic snapshots --compact; return;;
+    check) backup_env; restic check --read-data-subset=5%; return;;
+    prune) backup_env; local k; k=$(pj | jq -c '.backup.keep // {daily:14,weekly:8,monthly:12}')
+           restic forget --prune --keep-tag final --keep-daily "$(jq .daily <<<"$k")" --keep-weekly "$(jq .weekly <<<"$k")" --keep-monthly "$(jq .monthly <<<"$k")"; return;;
+    init)  backup_env; restic cat config >/dev/null 2>&1 && info "repo exists" || restic init; return;;
+  esac
+  local kinds=() tags=()
+  while [ $# -gt 0 ]; do case "$1" in --tag) tags+=("$2"); shift 2;; all) kinds+=(records secrets state data); shift;; *) kinds+=("$1"); shift;; esac; done
+  [ ${#tags[@]} -gt 0 ] || tags=(daily)
+  lock_guard backup     # 別端末が作業中なら、古い状態で R2 の最新を上書きしない
+  sops_sync
+  [ ${#kinds[@]} -gt 0 ] || kinds=(records secrets state data)
+  backup_env; restic cat config >/dev/null 2>&1 || restic init >/dev/null
+  # agmsg DB は一貫したコピーを取る
+  [ -f "$STATE/agmsg/messages.db" ] && command -v sqlite3 >/dev/null && sqlite3 "$STATE/agmsg/messages.db" ".backup '$STATE/agmsg/messages.snapshot.db'" || true
+  [[ " ${kinds[*]} " == *" data "* ]] && [ -f "$CASE_YAML" ] && cmd_docker volumes-export || true
+  local k p cname; cname=$(cat "$WS_ROOT/.case-name" 2>/dev/null || case_name)
+  for k in "${kinds[@]}"; do p=$(backup_paths "$k"); [ -e "$p" ] || { warn "skip $k (なし)"; continue; }
+    info "backup $k ← $p"
+    local targs=(); local t; for t in "${tags[@]}"; do targs+=(--tag "$t"); done
+    restic backup "$p" --tag "case=$cname" --tag "kind=$k" "${targs[@]}" --exclude-caches --exclude '*.tmp' --exclude 'node_modules' -q
+  done
+  echo "$(date '+%F %T') ${kinds[*]} tag=${tags[*]} device=$DEVICE" > "$STATE/last-backup"; info "backup done"; }
+
+cmd_restore() { # ws restore <kind> [--snapshot ID|latest] [--target DIR] [--apply] [--include PATH]
+  local kind="${1:?usage: ws restore <data|records|secrets|state> ...}"; shift
+  local snap=latest target="" apply=0 inc="" mirror=0
+  while [ $# -gt 0 ]; do case "$1" in --snapshot) snap="$2"; shift 2;; --target) target="$2"; shift 2;; --apply) apply=1; shift;; --mirror) apply=1; mirror=1; shift;; --include) inc="$2"; shift 2;; *) die "unknown: $1";; esac; done
+  backup_env
+  local cname; cname=$(cat "$WS_ROOT/.case-name" 2>/dev/null || case_name)
+  local sid; sid=$(restic snapshots --tag "kind=$kind,case=$cname" --json | jq -r 'sort_by(.time) | last | .short_id // empty')   # "a,b" = AND
+  [ "$snap" = latest ] && snap="$sid"; [ -n "$snap" ] || die "kind=$kind のスナップショットがありません"
+  local src; src=$(restic snapshots "$snap" --json | jq -r '.[0].paths[0]')
+  local stage="${target:-$WS_ROOT/.restore/$kind-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$stage"
+  restic restore "$snap" --target "$stage" ${inc:+--include "$src/$inc"} -q
+  info "restored $kind ($snap) → $stage$src"
+  if [ $apply -eq 1 ]; then
+    local dest; dest=$(backup_paths "$kind")
+    # records (= 案件リポ) だけは上書きしない。他は上書きマージ
+    [ "$kind" = records ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ] && die "$dest は空ではありません。--target で別の場所に出して手で反映してください"
+    mkdir -p "$dest"
+    if [ $mirror -eq 1 ] && command -v rsync >/dev/null; then rsync -a --delete "$stage$src/" "$dest/"; else cp -a "$stage$src/." "$dest/"; fi
+    rm -rf -- "${stage:?}"; info "applied → $dest$( [ $mirror -eq 1 ] && echo ' (mirror)')"
+  fi; }
+
+# =====================================================================
+# journal / listing / close / delete / gc
+# =====================================================================
+cmd_log() { local id msg; if [ $# -ge 2 ]; then id="$1"; shift; else id="${WS_TASK:-}"; fi
+  msg="$*"; [ -n "$id" ] || die "usage: ws log <id> <msg>"; require_task "$id"
+  local j="$VAULT/tasks/$id/journal.md" d; d=$(today)
+  grep -qxF "## $d" "$j" 2>/dev/null || printf '\n## %s\n\n' "$d" >> "$j"
+  printf -- '- %s [%s] %s\n' "$(date +%H:%M)" "${WS_AGENT:-human}" "$msg" >> "$j"; }
+
+cmd_ls() { local f id st; printf '%-28s %-7s %-7s %-8s %s\n' ID KIND STATUS DISK TITLE
+  for f in "$VAULT"/tasks/*/task.json; do [ -f "$f" ] || continue
+    id=$(basename "$(dirname "$f")"); st=$(meta_get "$id" status); [ "$st" = active ] || [ "${1:-}" = --all ] || continue
+    local du="-"; [ -d "$TASKS/$id" ] && du=$(du -sh "$TASKS/$id" 2>/dev/null | cut -f1)
+    printf '%-28s %-7s %-7s %-8s %s\n' "$id" "$(meta_get "$id" kind)" "$st" "$du" "$(meta_get "$id" title)"
+    local p; for p in $(task_worktrees "$id"); do printf '    %-24s %s\n' "$(basename "$p")" "$(git -C "$p" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"; done
+  done; }
+cmd_path() { echo "$TASKS/$1${2:+/$2}"; }
+cmd_open() { local id="$1" what="${2:-vault}" p; require_task "$id"
+  case "$what" in vault) p="$VAULT/tasks/$id";; code) p="$TASKS/$id";; *) die "usage: ws open <id> [vault|code]";; esac
+  if [ "$what" = vault ] && is_wsl && command -v wslpath >/dev/null; then
+    # Obsidian (Windows 側の vault clone) で開く
+    local v; v=$(pget '.obsidian.vault_name'); v="${v:-$(case_name)}"
+    /mnt/c/Windows/explorer.exe "obsidian://open?vault=$(jq -rn --arg v "$v" '$v|@uri')&file=$(jq -rn --arg f "tasks/$id/task" '$f|@uri')" || true
+  elif [ "$what" = code ] && command -v code >/dev/null; then code "$p"; else echo "$p"; fi; }
+
+archive_agmsg() { local id="$1" out="$2" sc="$AGMSG_DIR/scripts"; [ -x "$sc/history.sh" ] || return 0
+  local agents a; agents=$("$sc/team.sh" "$AGMSG_TEAM" --json 2>/dev/null | jq -r '.. | strings' | grep -E "^$id(-|$)" | sort -u || true)
+  { echo "# agmsg history: $id ($(today))"; for a in $agents; do echo; echo "## $a"; "$sc/history.sh" "$AGMSG_TEAM" "$a" 5000 || true; done; } > "$out/agmsg.md"; }
+archive_herdr() { local id="$1" out="$2" st="$TASKS/$1/.herdr"; command -v herdr >/dev/null && [ -f "$st" ] || return 0
+  local ws pane label; ws=$(head -1 "$st")
+  tail -n +2 "$st" | while read -r pane label; do herdr pane read "$pane" --source recent-unwrapped --lines 5000 > "$out/pane-${label:-${pane//:/_}}.txt" 2>/dev/null || true; done
+  herdr workspace close "$ws" >/dev/null 2>&1 || true; }
+
+drop_worktrees() { local id="${1:?}" force="$2" p bad=0
+  for p in $(task_worktrees "$id"); do check_clean "$p" || bad=1; done
+  [ $bad -eq 0 ] || [ "$force" -eq 1 ] || die "失うものがあります。push するか --force"
+  for p in $(task_worktrees "$id"); do local repo br m; repo=$(wt_repo "$p"); m=$(mirror_dir "$repo")
+    br=$(git -C "$p" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    git -C "$p" log --oneline "origin/$(default_branch "$repo")..HEAD" > "$VAULT/tasks/$id/logs/commits-$(basename "$p").txt" 2>/dev/null || true
+    git -C "$m" worktree remove --force "$p"
+    if [ -n "$br" ]; then if [ "$force" -eq 1 ]; then git -C "$m" branch -D "$br" >/dev/null 2>&1 || true
+      else git -C "$m" branch -d "$br" >/dev/null 2>&1 || info "branch kept (未マージ): $repo/$br"; fi; fi
+    git -C "$m" worktree prune; done
+  rm -rf -- "${TASKS:?}/${id:?}"; }
+
+cmd_close() { local id="$1"; shift; require_task "$id"; local force=0
+  while [ $# -gt 0 ]; do case "$1" in --force) force=1;; *) die "unknown: $1";; esac; shift; done
+  local p bad=0; for p in $(task_worktrees "$id"); do check_clean "$p" || bad=1; done
+  [ $bad -eq 0 ] || [ $force -eq 1 ] || die "失うものがあります。push するか --force"
+  local logs="$VAULT/tasks/$id/logs"; mkdir -p "$logs"
+  archive_agmsg "$id" "$logs" || warn "agmsg 退避失敗"; archive_herdr "$id" "$logs" || warn "herdr 退避失敗"
+  drop_worktrees "$id" 1
+  meta_set "$id" --arg d "$(today)" '.status="closed" | .closed=$d'
+  sed -i 's/^status: active$/status: closed/' "$VAULT/tasks/$id/task.md" 2>/dev/null || true
+  WS_AGENT=ws cmd_log "$id" "task closed"; render_home; repo_commit_push "$VAULT" "close $id"; info "closed $id"; }
+
+confirm() { [ "${WS_YES:-0}" = 1 ] && return 0; [ -t 0 ] || die "確認が必要です (--yes)"
+  local a; printf '%s\n確認のため「%s」と入力: ' "$2" "$1" >&2; read -r a; [ "$a" = "$1" ] || die "中止しました"; }
+
+cmd_delete() { local id="${1:-}"; shift || true; require_task "$id"; local force=0
+  while [ $# -gt 0 ]; do case "$1" in --force) force=1;; --yes) WS_YES=1;; *) die "unknown: $1";; esac; shift; done
+  confirm "$id" "task $id を作業ツリー・記録ごと削除します (案件リポの git 履歴とバックアップには残ります)。"
+  [ -d "$TASKS/$id" ] && drop_worktrees "$id" "$force"
+  rm -rf -- "${VAULT:?}/tasks/${id:?}"; render_home; repo_commit_push "$VAULT" "delete $id"; info "deleted $id"; }
+
+cmd_gc() { local a m d id
+  for a in $(repo_names); do m=$(mirror_dir "$a"); [ -d "$m" ] && git -C "$m" worktree prune; done
+  for d in "$TASKS"/*/; do [ -d "$d" ] || continue; id=$(basename "$d")
+    if ! task_exists "$id"; then echo "ORPHAN   tasks/$id"; [ "${1:-}" = --rm-orphans ] || continue
+    elif [ "$(meta_get "$id" status)" = closed ]; then echo "LEFTOVER tasks/$id"; [ "${1:-}" = --rm-orphans ] || continue
+    else continue; fi
+    local p bad=0; for p in $(task_worktrees "$id"); do check_clean "$p" || bad=1; done
+    [ $bad -eq 0 ] || { warn "skip tasks/$id"; continue; }
+    for p in $(task_worktrees "$id"); do git -C "$(mirror_dir "$(wt_repo "$p")")" worktree remove --force "$p"; done
+    rm -rf -- "${TASKS:?}/${id:?}"; info "removed tasks/$id"; done
+  du -sh "$MIRRORS" "$TASKS" "$DATA" 2>/dev/null || true; }
+
+# =====================================================================
+# digest / eod / kaizen
+# =====================================================================
+cmd_digest() { local d="${1:-$(today)}" f id me; me=$(git config user.email || true)
+  echo "# digest $(case_name) $d"
+  for f in "$VAULT"/tasks/*/task.json; do [ -f "$f" ] || continue; id=$(basename "$(dirname "$f")")
+    local j="$VAULT/tasks/$id/journal.md" jr cm="" p
+    jr=$(awk -v d="## $d" '$0==d{on=1;next} /^## /{on=0} on' "$j" 2>/dev/null | sed '/^$/d' || true)
+    for p in $(task_worktrees "$id"); do local c
+      c=$(git -C "$p" log --since="$d 00:00" --until="$d 23:59:59" ${me:+--author="$me"} --format="- [$(basename "$p")] %h %s" "origin/$(default_branch "$(wt_repo "$p")")..HEAD" 2>/dev/null || true)
+      [ -n "$c" ] && cm+="$c"$'\n'; done
+    [ -z "$jr$cm" ] && [ "$(meta_get "$id" closed)" != "$d" ] && continue
+    echo; echo "## $id"; jq -c '{id,kind,title,issue,url,status,mentions,repos}' "$f"
+    echo "### journal"; echo "${jr:-(なし)}"; echo "### commits"; printf '%s\n' "${cm:-(なし)}" | sed '/^$/d'
+    local fs; fs=$(find "$VAULT/tasks/$id"/{adr,drafts} -type f -newermt "$d 00:00" ! -newermt "$d 23:59:59" 2>/dev/null || true)
+    [ -n "$fs" ] && { echo "### 更新された記録"; sed "s#^$VAULT/#- #" <<<"$fs"; }
+  done
+  if command -v gh >/dev/null; then echo; echo "## GitHub (自分のPR, $d 更新, 案件の org のみ)"
+    local o; for o in $(cq '.orgs | keys[]'); do gh_as case search prs --author=@me --updated="$d" --owner="$o" --json repository,number,title,state,url \
+      -q '.[] | "- \(.repository.nameWithOwner)#\(.number) [\(.state)] \(.title) \(.url)"' 2>/dev/null || true; done; fi
+  echo; echo "## active tasks"; for id in $(active_ids); do echo "- $id: $(meta_get "$id" title)"; done; }
+
+cmd_eod() { # ws eod [--no-llm] [--date D]   一日の終わりの定例 (機械的な部分)。LLM 部分は /eod スキルが続きを行う
+  local nollm=0 d; d=$(today)
+  local ho=0
+  while [ $# -gt 0 ]; do case "$1" in --no-llm) nollm=1;; --handoff) ho=1;; --date) d="$2"; shift;; *) die "unknown: $1";; esac; shift; done
+  local out="$STATE/eod/$d"; mkdir -p "$out"
+  info "1/5 mirror fetch"; cmd_mirror >/dev/null 2>&1 || warn "mirror fetch 失敗"
+  info "2/5 data scan";    cmd_data scan > "$out/data-scan.txt" 2>/dev/null || true
+  info "3/5 digest";       cmd_digest "$d" > "$out/digest.md"
+  info "4/5 kaizen 素材";  cmd_kaizen collect --date "$d" > /dev/null
+  info "5/5 backup";       if cmd_backup all --tag daily; then echo ok > "$out/backup.txt"; else echo failed > "$out/backup.txt"; warn "backup 失敗"; fi
+  secrets_audit --brief > "$out/secrets-audit.txt" 2>&1 || warn "secrets audit に NG があります ($out/secrets-audit.txt)"
+  cmd_sync || true
+  [ $ho -eq 1 ] && { info "handoff: 別端末で続けるために作業を束ねてロックを解放"; handoff_push; }
+  echo "$out"
+  [ $nollm -eq 1 ] || info "続き: hq で /eod (日報 → Issue 要約 → 改善提案)"; }
+
+cmd_kaizen() { local sub="${1:-}"; shift || true
+  case "$sub" in
+    collect) # 改善の根拠となるログを 1 ファイルに集約
+      local d; d=$(today); [ "${1:-}" = --date ] && d="$2"
+      local out="$STATE/eod/$d/kaizen-evidence.md"; mkdir -p "$(dirname "$out")"
+      { echo "# kaizen evidence $(case_name) $d"; echo
+        echo "## ws コマンドの失敗 (直近)"; [ -f "$EVENTS" ] && jq -r --arg d "$d" 'select(.ts|startswith($d)) | select(.rc!=0) | "- \(.ts) ws \(.cmd) rc=\(.rc) \(.err // "")"' "$EVENTS" | tail -50 || true
+        echo; echo "## ws コマンドの使用回数"; [ -f "$EVENTS" ] && jq -r --arg d "$d" 'select(.ts|startswith($d)) | .cmd' "$EVENTS" | sort | uniq -c | sort -rn || true
+        echo; echo "## journal (全タスク, $d)"; local f id
+        for f in "$VAULT"/tasks/*/journal.md; do id=$(basename "$(dirname "$f")")
+          awk -v d="## $d" -v id="$id" '$0==d{on=1;next} /^## /{on=0} on && NF {print "- ["id"] " substr($0,3)}' "$f"; done
+        echo; echo "## 人間の介入・やり直しの兆候 (journal 中のキーワード)"
+        grep -rhE "やり直|差し戻|修正依頼|手戻|blocked|ブロック|わからな|迷っ|確認待ち|再実行|失敗" "$VAULT"/tasks/*/journal.md 2>/dev/null | grep "" | tail -40 || true
+        echo; echo "## 今日 close されたタスクのリードタイム"
+        for f in "$VAULT"/tasks/*/task.json; do jq -r --arg d "$d" 'select(.closed==$d) | "- \(.id): \(.created) → \(.closed)"' "$f"; done
+        echo; echo "## agmsg (今日のメッセージ数)"
+        [ -x "$AGMSG_DIR/scripts/history.sh" ] && "$AGMSG_DIR/scripts/history.sh" "$AGMSG_TEAM" "" 500 2>/dev/null | grep -c "$d" || echo "(n/a)"
+        echo; echo "## 既存の未マージ kaizen PR"
+        local fr; fr=$(pget '.github.framework_repo'); [ -n "$fr" ] && command -v gh >/dev/null && gh_as personal pr list -R "$fr" --label kaizen --state open --json number,title,url -q '.[] | "- #\(.number) \(.title) \(.url)"' 2>/dev/null || true
+      } > "$out"; echo "$out" ;;
+    budget) # 今日あと何本 PR を作ってよいか
+      local fr max n; fr=$(pget '.github.framework_repo'); max=$(pget '.kaizen.max_prs_per_day'); max=${max:-2}
+      n=$(gh_as personal pr list -R "$fr" --label kaizen --state all --search "created:>=$(today)" --json number -q 'length' 2>/dev/null || echo 0)
+      echo $(( max - n > 0 ? max - n : 0 )) ;;
+    *) die "usage: ws kaizen {collect [--date D]|budget}" ;;
+  esac; }
+
+# =====================================================================
+# handoff: 端末間の引き継ぎ。ある日 A で作業し、翌日 B で続ける。
+#   ロック (vault/.handoff/lock.json) で「いまこの案件を触ってよい端末」を1つに保つ。
+#   未commit・未push の作業は git bundle にして R2 (state) へ。案件 org のリポには何も push しない。
+# =====================================================================
+lock_read() { # 可能なら GitHub の最新を見る (fetch 失敗時は手元)
+  [ -d "$VAULT/.git" ] || { echo '{}'; return; }
+  git -C "$VAULT" fetch -q origin 2>/dev/null || true
+  local br; br=$(git -C "$VAULT" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "")
+  { [ -n "$br" ] && git -C "$VAULT" show "$br:.handoff/lock.json" 2>/dev/null; } || cat "$HO_DIR/lock.json" 2>/dev/null || echo '{}'; }
+lock_write() { # lock_write <active|released> [hid]
+  mkdir -p "$HO_DIR"; jq -n --arg d "$DEVICE" --arg s "$1" --arg h "${2:-}" --arg t "$(date '+%F %T')" \
+    '{device:$d, status:$s, handoff:$h, since:$t}' > "$HO_DIR/lock.json"; }
+lock_guard() { # 別端末が active ならエラー
+  [ -d "$VAULT/.git" ] || return 0
+  local l d st; l=$(lock_read); d=$(jq -r '.device // empty' <<<"$l"); st=$(jq -r '.status // empty' <<<"$l")
+  if [ "$st" = active ] && [ -n "$d" ] && [ "$d" != "$DEVICE" ]; then
+    die "この案件は端末 $d が作業中です ($1 を中止)。ここで続けるなら: ws handoff pull (相手が push 済みの場合) / ws handoff pull --takeover"; fi
+  if [ "$st" = released ]; then
+    die "引き継ぎ待ち (handoff $(jq -r .handoff <<<"$l")) のため $1 できません。先に ws handoff pull"; fi; }
+
+cmd_handoff() { case "${1:-status}" in
+  push) shift; handoff_push "$@";; pull) shift; handoff_pull "$@";;
+  status) handoff_status;; gc) shift; handoff_gc "$@";;
+  *) die "usage: ws handoff {status|push [--keep-panes]|pull [--takeover] [--no-panes] [--handoff HID]|gc [--older-than DAYS] [--abandon HID] [--yes]}";; esac; }
+
+handoff_status() {
+  git -C "$VAULT" pull -q --rebase --autostash 2>/dev/null || true
+  local l; l=$(lock_read)
+  echo "この端末: $DEVICE"
+  echo "ロック:   $(jq -r '"\(.status // "なし") / \(.device // "-") / \(.since // "-")\(if .handoff != "" and .handoff != null then " / handoff \(.handoff)" else "" end)"' <<<"$l")"
+  echo "未 pull の handoff:"; local f; for f in "$HO_DIR"/pending/*.json; do [ -f "$f" ] || continue
+    jq -r --arg id "$(basename "$f" .json)" '"  \($id)  from \(.device)  \(.created)  tasks=\(.tasks|length)"' "$f"; done
+  echo "この端末にある handoff 素材: $(ls "$HO_STATE" 2>/dev/null | wc -l) 件 ($(du -sh "$HO_STATE" 2>/dev/null | cut -f1))"; }
+
+handoff_push() { # 作業を止め、未保存の作業を束ね、R2 へ上げ、ロックを解放する
+  local keep=0; while [ $# -gt 0 ]; do case "$1" in --keep-panes) keep=1;; *) die "unknown: $1";; esac; shift; done
+  git -C "$VAULT" pull -q --rebase --autostash || die "vault の pull に失敗。ネットワークを確認"
+  local l; l=$(lock_read)
+  [ "$(jq -r '.status // ""' <<<"$l")" != released ] || die "既に引き継ぎ待ち (handoff $(jq -r .handoff <<<"$l"))"
+  local d; d=$(jq -r '.device // ""' <<<"$l"); [ -z "$d" ] || [ "$d" = "$DEVICE" ] || die "ロックは端末 $d が持っています"
+  local hid; hid="$(date +%Y%m%d-%H%M%S)-$DEVICE"; local out="$HO_STATE/$hid"; mkdir -p "$out/bundles" "$out/sessions"
+  info "1/6 ペインを止める"
+  local id; if [ $keep -eq 0 ]; then for id in $(active_ids); do archive_herdr "$id" "$VAULT/tasks/$id/logs" || true; done; fi
+  info "2/6 未commit・未push の作業を束ねる (案件リポには push しない)"
+  local tasks='[]' p
+  for id in $(active_ids); do
+    local wts='[]' panes='[]'
+    [ -f "$TASKS/$id/.panes" ] && panes=$(awk '{print "{\"spec\":\""$1"\",\"agent\":\""$2"\"}"}' "$TASKS/$id/.panes" | jq -s .)
+    for p in $(task_worktrees "$id"); do
+      local spec br wip=false bundle="" head detached=false; spec=$(basename "$p")
+      br=$(git -C "$p" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+      if [ -z "$br" ]; then detached=true; head=$(git -C "$p" rev-parse HEAD)
+      else
+        if [ -n "$(git -C "$p" status --porcelain | grep -v '^?? .ws-env.sha$' || true)" ]; then
+          git -C "$p" add -A; git -C "$p" commit -qm "wsdeck handoff WIP ($hid)" --no-verify; wip=true; fi
+        head=$(git -C "$p" rev-parse HEAD)
+        if [ -n "$(git -C "$p" rev-list -n1 HEAD --not --remotes)" ]; then
+          bundle="bundles/${id}__${spec}.bundle"; git -C "$p" bundle create -q "$out/$bundle" "$br" --not --remotes; fi
+      fi
+      wts=$(jq --arg s "$spec" --arg b "$br" --argjson w "$wip" --arg bu "$bundle" --arg h "$head" --argjson dt "$detached" \
+        '. + [{spec:$s, branch:$b, wip:$w, bundle:$bu, head:$h, detached:$dt}]' <<<"$wts")
+    done
+    tasks=$(jq --arg id "$id" --argjson w "$wts" --argjson pn "$panes" '. + [{id:$id, worktrees:$w, panes:$pn}]' <<<"$tasks")
+  done
+  info "3/6 エージェントの会話履歴を保存"
+  local enc; for enc in "$HOME"/.claude/projects/*; do [ -d "$enc" ] || continue
+    case "$(basename "$enc")" in *work-tasks-*|*work-hq*) cp -a "$enc" "$out/sessions/claude-$(basename "$enc")";; esac; done
+  [ -d "$HOME/.codex/sessions" ] && cp -a "$HOME/.codex/sessions" "$out/sessions/codex"
+  jq -n --arg id "$hid" --arg d "$DEVICE" --arg t "$(date '+%F %T')" --arg u "${USER:-$(id -un)}" --arg h "$HOME" --argjson tasks "$tasks" \
+    '{id:$id, device:$d, created:$t, user:$u, home:$h, tasks:$tasks}' > "$out/manifest.json"
+  info "4/6 R2 へバックアップ (tag handoff=$hid)"
+  cmd_backup state data secrets --tag handoff --tag "handoff=$hid"
+  backup_env
+  local snaps; snaps=$(restic snapshots --tag "handoff=$hid" --json | jq -c 'map({key:(.tags[]|select(startswith("kind="))|ltrimstr("kind=")), value:.short_id}) | from_entries')
+  [ "$(jq -r '.state // empty' <<<"$snaps")" != "" ] || die "handoff のスナップショットを確認できません。作業ツリーは消さずに中止します"
+  info "5/6 台帳に記録してロックを解放"
+  mkdir -p "$HO_DIR/pending"; jq --argjson s "$snaps" '. + {snapshots:$s}' "$out/manifest.json" > "$HO_DIR/pending/$hid.json"
+  lock_write released "$hid"
+  git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "handoff push $hid"
+  git -C "$VAULT" push -q || { git -C "$VAULT" reset -q --soft HEAD~1; die "vault の push に失敗。作業ツリーは残しています (再実行してください)"; }
+  info "6/6 この端末の作業ツリーを片付ける (中身は bundle と R2 にあります)"
+  for id in $(active_ids); do [ -d "$TASKS/$id" ] && drop_worktrees "$id" 1 2>/dev/null; mkdir -p "$TASKS/$id"; ln -sfn "$VAULT/tasks/$id" "$TASKS/$id/_vault"; done
+  info "handoff $hid 完了。別端末で: ws handoff pull"; echo "$hid"; }
+
+handoff_pull() { # ロックを取り、作業を再現し、ペインを会話の続きから開く
+  local takeover=0 panes=1 hid=""
+  while [ $# -gt 0 ]; do case "$1" in --takeover) takeover=1;; --no-panes) panes=0;; --handoff) hid="$2"; shift;; *) die "unknown: $1";; esac; shift; done
+  git -C "$VAULT" pull -q --rebase --autostash || die "vault の pull に失敗"
+  local l st d; l=$(lock_read); st=$(jq -r '.status // ""' <<<"$l"); d=$(jq -r '.device // ""' <<<"$l")
+  if [ "$st" = active ] && [ "$d" != "$DEVICE" ]; then
+    [ $takeover -eq 1 ] || die "端末 $d が作業中です。相手で ws handoff push してもらうか、相手が使えないなら --takeover (相手の未バックアップ分は失われます)"
+    confirm "$d" "端末 $d のロックを奪います。$d で最後のバックアップ以降に行った作業は引き継がれません。"
+    warn "takeover: 最新の handoff または日次バックアップから再開します"; fi
+  [ -n "$hid" ] || hid=$(jq -r '.handoff // empty' <<<"$l")
+  [ -n "$hid" ] || hid=$(ls "$HO_DIR/pending" 2>/dev/null | sed 's/\.json$//' | sort | tail -1)
+  if [ -z "$hid" ] || [ ! -f "$HO_DIR/pending/$hid.json" ]; then
+    [ $takeover -eq 1 ] || [ "$st" != active ] || die "引き継ぐ handoff がありません"
+    info "未 pull の handoff はありません。ロックだけ取得します"; lock_write active ""
+    git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "handoff lock $DEVICE" || true; git -C "$VAULT" push -q || die "vault の push に失敗"; return 0; fi
+  local mf="$HO_DIR/pending/$hid.json" from; from=$(jq -r .device "$mf")
+  # 手元に未保存の作業が残っていたら止める
+  local id p; for id in $(active_ids); do for p in $(task_worktrees "$id"); do check_clean "$p" || die "この端末の $p に未保存の作業があります。先に退避してください"; done; done
+  info "1/5 R2 から状態とデータを復元 ($from → $DEVICE)"
+  if [ "$from" != "$DEVICE" ] || [ ! -d "$HO_STATE/$hid" ]; then
+    cmd_restore state   --snapshot "$(jq -r .snapshots.state "$mf")" --apply
+    [ -n "$(jq -r '.snapshots.data // empty' "$mf")" ] && cmd_restore data --snapshot "$(jq -r .snapshots.data "$mf")" --mirror
+    [ -n "$(jq -r '.snapshots.secrets // empty' "$mf")" ] && cmd_restore secrets --snapshot "$(jq -r .snapshots.secrets "$mf")" --apply
+    sops_init
+  fi
+  [ -d "$HO_STATE/$hid" ] || die "handoff の素材 ($HO_STATE/$hid) を復元できませんでした"
+  [ "$(jq -r .home "$mf")" = "$HOME" ] || warn "ユーザーのホームが $(jq -r .home "$mf") と異なるため、エージェントの会話の再開はできません (作業ツリーは復元します)"
+  info "2/5 作業ツリーを再現"
+  local n i nw j
+  n=$(jq '.tasks|length' "$mf")
+  for ((i=0; i<n; i++)); do id=$(jq -r ".tasks[$i].id" "$mf"); require_task "$id"; mkdir -p "$TASKS/$id"
+    [ -d "$TASKS/$id" ] && [ ! -e "$TASKS/$id/_vault" ] && ln -sfn "$VAULT/tasks/$id" "$TASKS/$id/_vault"
+    [ -f "$TASKS/$id/CLAUDE.md" ] || render "$(tmpl task-CLAUDE.md)" "$id" > "$TASKS/$id/CLAUDE.md"
+    nw=$(jq ".tasks[$i].worktrees|length" "$mf")
+    for ((j=0; j<nw; j++)); do
+      local w spec br wip bundle head dt repo m
+      w=$(jq -c ".tasks[$i].worktrees[$j]" "$mf"); spec=$(jq -r .spec <<<"$w"); br=$(jq -r .branch <<<"$w")
+      wip=$(jq -r .wip <<<"$w"); bundle=$(jq -r .bundle <<<"$w"); head=$(jq -r .head <<<"$w"); dt=$(jq -r .detached <<<"$w")
+      repo="${spec%%@*}"; m=$(mirror_dir "$repo"); [ -d "$m" ] || cmd_mirror "$repo"; git -C "$m" fetch -q origin || true
+      [ -e "$TASKS/$id/$spec" ] && { check_clean "$TASKS/$id/$spec" || die "古い作業ツリー $TASKS/$id/$spec に未保存の作業"; git -C "$m" worktree remove --force "$TASKS/$id/$spec"; }
+      if [ "$dt" = true ]; then cmd_add "$id" "$spec" --detach --base "$head" >/dev/null; continue; fi
+      if [ -n "$bundle" ]; then git -C "$m" fetch -q "$HO_STATE/$hid/$bundle" "+refs/heads/$br:refs/heads/$br"; fi
+      cmd_add "$id" "$spec" --branch "$br" >/dev/null
+      [ "$(git -C "$TASKS/$id/$spec" rev-parse HEAD)" = "$head" ] || warn "$spec の HEAD が handoff 時点と一致しません"
+      [ "$wip" = true ] && git -C "$TASKS/$id/$spec" reset -q --mixed HEAD~1   # 未commit の状態に戻す
+    done
+  done
+  info "3/5 エージェントの会話履歴を戻す"
+  local s; mkdir -p "$HOME/.claude/projects"
+  for s in "$HO_STATE/$hid"/sessions/claude-*; do [ -d "$s" ] && cp -a "$s/." "$HOME/.claude/projects/$(basename "$s" | sed 's/^claude-//')/"; done
+  [ -d "$HO_STATE/$hid/sessions/codex" ] && { mkdir -p "$HOME/.codex/sessions"; cp -a "$HO_STATE/$hid/sessions/codex/." "$HOME/.codex/sessions/"; }
+  info "4/5 ロックを取得して台帳を更新"
+  mkdir -p "$HO_DIR/done"; jq --arg d "$DEVICE" --arg t "$(date '+%F %T')" '. + {pulled_by:$d, pulled_at:$t}' "$mf" > "$HO_DIR/done/$hid.json"; rm -f -- "$mf"
+  lock_write active "$hid"; render_home
+  git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "handoff pull $hid by $DEVICE"; git -C "$VAULT" push -q || die "vault の push に失敗 (ロック取得が共有されていません)"
+  if [ $panes -eq 1 ] && command -v herdr >/dev/null; then
+    info "5/5 ペインを会話の続きから開く"
+    for ((i=0; i<n; i++)); do id=$(jq -r ".tasks[$i].id" "$mf" 2>/dev/null || jq -r ".tasks[$i].id" "$HO_DIR/done/$hid.json")
+      jq -r ".tasks[$i].panes[] | \"\(.spec) \(.agent)\"" "$HO_DIR/done/$hid.json" | while read -r spec agent; do
+        cmd_pane "$id" "$spec" --agent "$agent" --resume >/dev/null || warn "pane 起動失敗: $id $spec"; done; done
+  fi
+  info "引き継ぎ完了 ($hid)。hq は ws hq で起動"; }
+
+handoff_gc() { # pull されなかった handoff と、使い終わった handoff の素材を片付ける
+  local days=7 abandon="" yes=0
+  while [ $# -gt 0 ]; do case "$1" in --older-than) days="$2"; shift;; --abandon) abandon="$2"; shift;; --yes) yes=1; WS_YES=1;; *) die "unknown: $1";; esac; shift; done
+  git -C "$VAULT" pull -q --rebase --autostash 2>/dev/null || true
+  local l latest; l=$(lock_read); latest=""; [ "$(jq -r '.status // ""' <<<"$l")" = released ] && latest=$(jq -r '.handoff // ""' <<<"$l")
+  local now; now=$(date +%s); local f hid age victims=() reasons=()
+  # (1) 置き去りの pending: ロックが指していない (= 後から別の handoff / takeover が起きた) もの
+  for f in "$HO_DIR"/pending/*.json; do [ -f "$f" ] || continue; hid=$(basename "$f" .json)
+    [ "$hid" = "$latest" ] && continue
+    victims+=("pending:$hid"); reasons+=("置き去り (以後に別の handoff/takeover)"); done
+  # (2) 明示的に破棄する最新の pending (= まだ誰も pull していない作業を捨てる)
+  if [ -n "$abandon" ]; then [ -f "$HO_DIR/pending/$abandon.json" ] || die "pending にありません: $abandon"
+    victims+=("abandon:$abandon"); reasons+=("明示的に破棄 (未 pull の作業が失われます)"); fi
+  # (3) pull 済みで一定日数を過ぎたもの
+  for f in "$HO_DIR"/done/*.json; do [ -f "$f" ] || continue; hid=$(basename "$f" .json)
+    age=$(( (now - $(date -d "$(jq -r .pulled_at "$f")" +%s 2>/dev/null || echo "$now")) / 86400 ))
+    [ "$age" -ge "$days" ] && { victims+=("done:$hid"); reasons+=("pull 済み ${age}日前"); }; done
+  # (4) この端末に残る素材で、台帳から消えたもの
+  for f in "$HO_STATE"/*/; do [ -d "$f" ] || continue; hid=$(basename "$f")
+    [ -f "$HO_DIR/pending/$hid.json" ] || [ -f "$HO_DIR/done/$hid.json" ] || { victims+=("local:$hid"); reasons+=("台帳に無い素材"); }; done
+  [ -n "$latest" ] && echo "保持: $latest (引き継ぎ待ちの最新。破棄するなら --abandon $latest)"
+  [ ${#victims[@]} -gt 0 ] || { info "片付けるものはありません"; return 0; }
+  local k; for k in "${!victims[@]}"; do echo "  ${victims[$k]}  — ${reasons[$k]}"; done
+  [ $yes -eq 1 ] || confirm gc "上記の handoff を片付けます (台帳から除き、素材と R2 の handoff スナップショットを削除)。"
+  [ -n "$abandon" ] && { confirm "$abandon" "最新の handoff $abandon を破棄します。その中の未 push の作業は復元できなくなります。"; }
+  backup_env 2>/dev/null || true
+  local v kind; mkdir -p "$HO_DIR"; for v in "${victims[@]}"; do kind="${v%%:*}"; hid="${v#*:}"
+    case "$kind" in pending|abandon) rm -f -- "$HO_DIR/pending/$hid.json";; done) rm -f -- "$HO_DIR/done/$hid.json";; esac
+    rm -rf -- "${HO_STATE:?}/${hid:?}"
+    [ "$kind" != local ] && command -v restic >/dev/null && restic forget -q --tag "handoff=$hid" >/dev/null 2>&1 || true
+    echo "$(date '+%F %T') $DEVICE gc $kind $hid" >> "$HO_DIR/gc.log"; done
+  if [ -n "$abandon" ] && [ "$abandon" = "$latest" ]; then lock_write active ""; warn "ロックをこの端末 ($DEVICE) で取得しました"; fi
+  git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "handoff gc ($DEVICE)" 2>/dev/null || true; git -C "$VAULT" push -q 2>/dev/null || warn "vault の push に失敗"
+  info "handoff gc 完了 (R2 の容量は ws backup prune で解放)"; }
+
+case_join() { # ws case join <name> [--repo owner/name]   進行中の案件に別端末として参加 (初回のみ)
+  need gh; need git; local name="${1:?usage: ws case join <name>}"; shift; local repo=""; [ "${1:-}" = --repo ] && repo="$2"
+  repo="${repo:-$(case_repo_default "$name")}"; [ -e "$CASE" ] && die "既に case があります ($CASE)"
+  accounts_sync 2>/dev/null || true
+  local host; host=$(pget '.github.host'); host=${host:-github.com}
+  git clone -q "https://$host/$repo.git" "$CASE" || die "clone 失敗: $repo"
+  ident_apply "$CASE" personal; echo "$name" > "$WS_ROOT/.case-name"; worklog_ensure
+  if is_op; then   # 鍵は 1Password が端末間で同期するので、マスター鍵の貼り付けも暗号文の付け替えも要らない
+    cmd_secrets unlock >/dev/null || die "1Password から案件の鍵を読めません (ws secrets status)"
+    register_device; sops_sync; cmd_restore secrets --apply >/dev/null 2>&1 || true
+    git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "device $DEVICE joined" || true; git -C "$VAULT" push -q || warn "vault の push に失敗"
+    case_sync || true; info "参加しました。作業を始めるには: ws handoff pull"; return 0; fi
+  [ -f "$HO_DIR/backup.env.enc" ] || die "vault に .handoff/backup.env.enc がありません (参加元の端末で ws backup を一度実行)"
+  mkdir -p "$SECRETS"; chmod 700 "$SECRETS"; cp "$HO_DIR/backup.env.enc" "$SECRETS/_backup.env.enc"
+  register_device
+  printf 'creation_rules:\n  - path_regex: .*\\.enc$\n    age: %s\n' "$(recipients)" > "$SECRETS/.sops.yaml"
+  (cd "$SECRETS" && sops updatekeys -y "$SECRETS/_backup.env.enc" >/dev/null 2>&1) || die "バックアップ鍵を復号できません (マスター鍵を SOPS_AGE_KEY_FILE に一時的に置いて再実行)"
+  cmd_restore secrets --apply >/dev/null 2>&1 || warn "秘密情報の復元に失敗 (ws restore secrets --apply)"
+  # 復元した秘密を新しい宛先で付け替え (他端末も、次のバックアップで自分の分を付け替える)
+  rm -f -- "$SECRETS/.sops.yaml"; sops_sync
+  git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "device $DEVICE joined" || true; git -C "$VAULT" push -q || warn "vault の push に失敗"
+  case_sync || true
+  info "参加しました。作業を始めるには: ws handoff pull"; }
+
+# ---------- framework self-update ----------
+cmd_self() { case "${1:-status}" in
+  status) git -C "$WSDECK_HOME" fetch -q origin 2>/dev/null || true
+          echo "framework: $(git -C "$WSDECK_HOME" rev-parse --short HEAD) (behind $(git -C "$WSDECK_HOME" rev-list --count 'HEAD..@{u}' 2>/dev/null || echo ?))";;
+  update) git -C "$WSDECK_HOME" pull -q --ff-only && "$WSDECK_HOME/install.sh" >/dev/null && info "framework updated";;
+  test)   "$WSDECK_HOME/tests/smoke.sh";;
+  *) die "usage: ws self {status|update|test}";; esac; }
+
+# ---------- herdr ----------
+cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=claude prompt="" resume=0
+  while [ $# -gt 0 ]; do case "$1" in --agent) agent="$2"; shift 2;; --prompt) prompt="$2"; shift 2;; --resume) resume=1; shift;; *) die "unknown: $1";; esac; done
+  mkdir -p "$TASKS/$id"; grep -qx "$spec $agent" "$TASKS/$id/.panes" 2>/dev/null || echo "$spec $agent" >> "$TASKS/$id/.panes"   # handoff 用
+  local path; path=$(cmd_add "$id" "$spec"); local name; name=$(tr 'A-Z_.@' 'a-z---' <<<"$id-$spec")
+  local boot="/agmsg actas $name"; [ "$agent" = codex ] && boot="\$agmsg actas $name"; [ -n "$prompt" ] && boot="$boot — その後: $prompt"
+  local bin=claude; [ "$agent" = codex ] && bin=codex
+  # 引き継ぎ後は直前の会話を再開する (Claude Code: --continue / Codex: resume --last)
+  [ $resume -eq 1 ] && { if [ "$agent" = codex ]; then bin="codex resume --last"; else bin="claude --continue"; fi; }
+  ws-herdr-pane "$id" --label "$spec" --cwd "$path" -- "export WS_TASK=$id WS_AGENT=$name; $bin $(sq "$boot")"; }
+cmd_hq() { ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
+
+usage() { cat <<'EOF'
+ws — wsdeck (1案件 = 1 WSL ディストリ)
+ 案件       ws case init <name> | join <name> | leave | sync | status | end [--dry-run]   (end = 契約終了に伴う完全削除)
+ リポ       ws mirror [alias..] | ws mirror-rm <alias>
+ タスク     ws new <alias#N|org/repo#N|url> [--repos a,b] | ws q <slug> [--repos a] [--title t]
+            ws promote <id> <alias#N> | ws mention <id> <name..|-name>
+            ws add <id> <alias>[@lane] [--detach] | ws rm <id> <alias>[@lane]
+            ws pane <id> <alias>[@lane] [--agent claude|codex] [--prompt T] | ws hq
+            ws ls [--all] | ws path <id> [spec] | ws open <id> [vault|code] | ws log [id] <msg>
+            ws close <id> | ws delete <id> [--force] | ws gc [--rm-orphans]
+ env        ws env sync | serve [start|stop] | edit <alias>/<name> | import <alias>/<name> <file> | rm <alias>/<name> | status
+            ws run -- <cmd...>   (worktree 内で: 1Password / sops の値を環境変数で注入して実行。ファイルを書かない)
+ 秘密情報   ws secrets status | unlock | lock | audit [--brief] | init | migrate   (docs/secrets.md)
+ データ     ws data ls | scan [SIZE]
+ バックアップ ws backup [records|secrets|state|data|all] [--tag T] | ls | check | prune | init
+            ws restore <kind> [--snapshot ID] [--target DIR] [--apply] [--include PATH]
+ 引き継ぎ   ws handoff status | push [--keep-panes] | pull [--takeover] [--no-panes] | gc [--older-than D] [--abandon HID]
+            ws case join <name>   (別端末で進行中の案件に参加。初回のみ)
+ 定例       ws eod [--no-llm] [--handoff] | ws digest [DATE] | ws kaizen collect|budget | ws sync
+ 開発環境   ws toolchain status|install|update|which <dir>|doctor|frameworks | ws docker setup|status|rootful|rootless|volume-restore <vol>
+ アカウント ws accounts [status|sync] | ws gh <personal|case|auto> <gh args...>
+ 本体       ws self status|update|test
+EOF
+}
+
+log_event() { local rc=$?; [ -d "$STATE" ] || return 0
+  jq -cn --arg ts "$(date '+%Y-%m-%dT%H:%M:%S')" --arg cmd "${WS_CMD:-}" --argjson rc "$rc" --arg dur "$((SECONDS))" \
+    '{ts:$ts, cmd:$cmd, rc:$rc, sec:($dur|tonumber)}' >> "$EVENTS" 2>/dev/null || true; }
+
+main() {
+  local c="${1:-}"; shift || true
+  WS_CMD="$c${1:+ $1}"; mkdir -p "$STATE" 2>/dev/null || true; trap log_event EXIT
+  # case.yaml の検証と JSON 化は現在のシェルで一度だけ行う (サブシェル内の die が握りつぶされないように)
+  [ -f "$CASE_YAML" ] && [ "$c" != help ] && cj >/dev/null
+  case "$c" in new|q|add|pane|close|delete|eod) lock_guard "$c";; esac   # 別端末が作業中・引き継ぎ待ちなら止める
+  case "$c" in
+    case) cmd_case "$@";; mirror) cmd_mirror "$@";; mirror-rm) cmd_mirror_rm "$@";;
+    new) cmd_new "$@";; q) cmd_q "$@";; promote) cmd_promote "$@";; mention) cmd_mention "$@";;
+    add) cmd_add "$@";; rm) cmd_rm "$@";; pane) cmd_pane "$@";; hq) cmd_hq;;
+    ls) cmd_ls "$@";; path) cmd_path "$@";; open) cmd_open "$@";; log) cmd_log "$@";;
+    close) cmd_close "$@";; delete) cmd_delete "$@";; gc) cmd_gc "$@";;
+    env) cmd_env "$@";; run) cmd_run "$@";; secrets) cmd_secrets "$@";;
+    _token) trap - EXIT; gh_token "${1:?role}";;
+    _env-render) trap - EXIT; env_render "$1" "$2";; data) cmd_data "$@";; backup) cmd_backup "$@";; restore) cmd_restore "$@";;
+    handoff) cmd_handoff "$@";;
+    accounts) cmd_accounts "$@";; gh) cmd_gh "$@";; toolchain) cmd_toolchain "$@";; docker) cmd_docker "$@";;
+    digest) cmd_digest "$@";; eod) cmd_eod "$@";; kaizen) cmd_kaizen "$@";; sync) cmd_sync;; self) cmd_self "$@";;
+    ""|help|-h|--help) trap - EXIT; usage;;
+    *) die "unknown command: $c (ws help)";;
+  esac; }
+main "$@"

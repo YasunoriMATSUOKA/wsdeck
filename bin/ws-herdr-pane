@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# ws-herdr-pane <task-id|hq> [--label L] [--cwd DIR] -- <command...>
+#   タスク名の herdr workspace を (無ければ作って) 探し、新しいペインでコマンドを実行する。
+#   agmsg spawn の端末テンプレートとしても使える:
+#     /agmsg spawn claude-code <name> --project <dir> --terminal "ws-herdr-pane <task-id> -- {cmd}"
+#   ペイン ID は "w1:p2" 形式を前提に出力から抽出する (herdr 0.9 系)。
+set -euo pipefail
+WS_ROOT="${WS_ROOT:-$HOME/work}"
+id="${1:?task id}"; shift
+label="" cwd=""
+while [ $# -gt 0 ]; do case "$1" in
+  --label) label="$2"; shift 2;; --cwd) cwd="$2"; shift 2;; --) shift; break;; *) break;; esac; done
+cmd="$*"; [ -n "$cmd" ] || { echo "ws-herdr-pane: command required" >&2; exit 2; }
+command -v herdr >/dev/null || { echo "ws-herdr-pane: herdr not found" >&2; exit 1; }
+
+dir="$WS_ROOT/tasks/$id"; [ "$id" = hq ] && dir="$WS_ROOT/hq"
+mkdir -p "$dir"; cwd="${cwd:-$dir}"
+st="$dir/.herdr"   # 1行目: workspace id, 以降: "<pane id> <label>"
+
+pane_ids() { grep -oE '\bw[0-9]+:p[0-9]+\b' || true; }
+
+ws_id=""
+if [ -f "$st" ]; then
+  ws_id=$(head -1 "$st")
+  # 生存確認 (サーバ再起動等で消えていたら作り直す)
+  herdr workspace list 2>/dev/null | grep -q "\"$ws_id\"\|\b$ws_id\b" || { ws_id=""; rm -f "$st"; }
+fi
+
+if [ -z "$ws_id" ]; then
+  out=$(herdr workspace create --cwd "$dir" --label "$id")
+  ws_id=$(grep -oE '\bw[0-9]+\b' <<<"$out" | head -1)
+  pane=$(pane_ids <<<"$out" | head -1)
+  [ -n "$pane" ] || pane="$ws_id:p1"
+  echo "$ws_id" > "$st"
+  new="$pane"                       # 最初のワーカーはルートペインを使う
+else
+  last=$(tail -1 "$st" | awk '{print $1}')
+  [ "$last" = "$ws_id" ] && last="$ws_id:p1"
+  n=$(($(wc -l < "$st")))            # 既存ペイン数+1
+  dirn=right; [ $((n % 2)) -eq 1 ] && dirn=down
+  out=$(herdr pane split "$last" --direction "$dirn")
+  new=$(pane_ids <<<"$out" | grep -vx "$last" | head -1)
+  [ -n "$new" ] || { echo "ws-herdr-pane: 新ペインIDを取得できません: $out" >&2; exit 1; }
+fi
+
+[ -n "$label" ] && herdr pane rename "$new" "$label" >/dev/null 2>&1 || true
+sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+herdr pane run "$new" "cd $(sq "$cwd") && $cmd" >/dev/null
+echo "$new ${label:-}" >> "$st"
+echo "$new"

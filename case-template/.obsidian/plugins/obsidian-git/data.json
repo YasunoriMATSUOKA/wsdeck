@@ -1,0 +1,10 @@
+{
+  "commitMessage": "obsidian: {{date}}",
+  "autoSaveInterval": 5,
+  "autoPushInterval": 5,
+  "autoPullInterval": 5,
+  "autoPullOnBoot": true,
+  "pullBeforePush": true,
+  "syncMethod": "rebase",
+  "disablePush": false
+}

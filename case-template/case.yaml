@@ -1,0 +1,66 @@
+# 案件定義。ws case sync で反映される
+name: CHANGE_ME
+description: ""
+
+# この案件で org のリポ・Issue・PR を扱う GitHub アカウント (個人と別でよい)。初回起動で自動記入
+github_account:
+  login: CHANGE_ME
+  name: ""            # この案件でのコミット作者名
+  email: ""           # この案件でのコミット email (会社指定のもの)
+  # token_ref: "op://wsdeck-case-<name>/github-case/token"        # secrets.backend=op のとき (既定値)
+  # ssh_ref:   "op://wsdeck-case-<name>/github-case-ssh/public key"
+# 1Password (secrets.backend=op のとき)。案件終了時に vault ごと削除される
+secrets:
+  # op_account: ""        # 契約元が 1Password を支給する場合、その account (無ければ個人の account)
+  # op_vault: ""          # 既定 wsdeck-case-<name>。vault を作れない場合は既存 vault を指定し op_vault_shared: true
+  # op_vault_shared: false  # true: vault は消さず、タグ case=<name> の項目だけ消す
+# 案件 vault (このリポ) を作る/消すアカウント: personal (既定, ツール由来) | case
+vault_account: personal
+
+# 複数 org × 複数リポ。キー = GitHub 上のリポ名。org 間で名前が重複する場合は alias 必須
+#   all: true … その owner の全リポ (アーカイブ済みを除く)。ws case sync のたびに一覧を取り直す。
+#               exclude: [名前] で除外。repos: に書いたリポは設定ごとそちらが優先。ミラーは ws add で初めて作る
+#     例) acme-oss: { all: true, exclude: [old-site] }
+#   自分 (個人アカウント) のリポを案件にする: github_account.login を個人アカウントにし、owner に個人アカウントを書く。
+#     その owner は個人のトークンで扱い、ツール用リポ (wsdeck-private・worklog・テンプレ・case-*) は自動で除く。
+#     ws new / ws promote が使う案件トークンも個人のものにするなら token_ref: "op://wsdeck/github-personal/token"
+orgs:
+  acme:
+    repos:
+      api: {}
+      web:
+        default_branch: develop
+        env:
+          # 既定: 1Password 参照のテンプレ (vault に置く。値ではなく {{ op://... }} だけなのでコミット可) を
+          #       ws run -- <cmd> が環境変数として注入する。ディスクには書かない
+          - { dst: .env.local, from: op, template: env/web.env.tpl, deliver: run }
+      ml-pipeline:
+        data: [data/raw, data/processed, models]   # git 管理外。~/work/data/<alias>/ に実体、worktree からはリンク、R2 にバックアップ
+        env:
+          # 例外: ツールが実ファイルを要求する / 契約で 1Password に置けない → 理由と期限を書く (ws secrets audit が点検)
+          - { dst: .env, from: op, template: env/ml.env.tpl, deliver: file,
+              exception: { reason: "docker compose の env_file が実ファイルを要求", approved: "2026-11-29 自分", expires: "2027-03-31" } }
+          # - { src: .env.client, dst: .env.client, from: sops, deliver: file,
+          #     exception: { reason: "契約で第三者 SaaS (1Password) への保管が不可", approved: "...", expires: "..." } }
+  acme-labs:
+    repos:
+      api: { alias: labs-api }
+
+# この案件の既定ツールチェーン (省略時は wsdeck 既定 = node LTS / temurin-25 / go 1.27 / php 8.5 / python 3.15 / rust stable / ruby 4.0)
+# リポ自身の .mise.toml / .tool-versions / .nvmrc があればそちらが優先される
+toolchain:
+  # node: "24"
+  # php: "8.3"
+  # java: "temurin-21"
+  # python: "3.13"
+
+# Docker: 既定は rootless。データを持つ named volume はここに書くと毎日 R2 へバックアップされる
+docker:
+  backup_volumes: []      # 例: [pgdata, redisdata]
+
+# Issue コメントでメンションする人 (キー = 呼び名)
+people:
+  tanaka: { github: tanaka-taro, role: backend lead }
+  suzuki: { github: suzuki-hanako, role: PM }
+mentions_default:
+  review: [tanaka]

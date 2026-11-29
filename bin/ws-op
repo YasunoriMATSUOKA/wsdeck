@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# ws-op — WSL から Windows の 1Password CLI (op.exe) を呼ぶラッパー。非 WSL ではネイティブの op を使う。
+#
+# WSL 特有の落とし穴をここで吸収する:
+#   - appendWindowsPath=false のため op.exe は PATH に無い → 既知の場所を探す (WSDECK_OP で上書き)
+#   - WSL の環境変数は Windows プロセスへ渡らない → OP_* を WSLENV に載せて転送
+#   - op.exe は WSL のパス (/home/...) を読めない → ファイルは渡さず stdin で渡す (ws は inject を stdin で使う)
+#   - op.exe run は「Windows 側で」コマンドを実行してしまう → 禁止し ws run を案内
+#   - 承認ダイアログに誰も応答しないと固まる → timeout (WSDECK_OP_TIMEOUT 秒, 既定 90)
+#   - 出力の CR を除去
+set -euo pipefail
+find_op() {
+  [ -n "${WSDECK_OP:-}" ] && { echo "$WSDECK_OP"; return; }
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    local c
+    for c in /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Links/op.exe \
+             "/mnt/c/Program Files/1Password CLI/op.exe" \
+             /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Packages/AgileBits.1Password.CLI_*/op.exe; do
+      [ -x "$c" ] && { echo "$c"; return; }; done
+    return 1   # WSL 内の Linux 版 op はデスクトップアプリ連携できない (毎回パスワード入力になる) ので使わない
+  fi
+  command -v op 2>/dev/null; }
+[ "${1:-}" = --which ] && { find_op || exit 1; exit 0; }
+op=$(find_op) || { echo "ws-op: 1Password CLI が見つかりません (Windows で: winget install AgileBits.1Password.CLI、アプリの設定 > 開発者 > CLI と連携 を ON)" >&2; exit 127; }
+if [ "${1:-}" = run ] && [[ "$op" == *.exe ]]; then
+  echo "ws-op: op.exe run は Windows 側でコマンドを実行するため WSL では使えません。代わりに: ws run -- <cmd>" >&2; exit 2; fi
+if [[ "$op" == *.exe ]]; then
+  names=$(env | sed -n 's/^\(OP_[A-Z0-9_]*\)=.*/\1/p' | paste -sd: -)
+  [ -n "$names" ] && export WSLENV="${WSLENV:+$WSLENV:}$names"
+fi
+t="${WSDECK_OP_TIMEOUT:-90}"
+ef=$(mktemp); trap 'rm -f -- "$ef"' EXIT
+set +e
+timeout "$t" "$op" "$@" 2>"$ef" | tr -d '\r'
+rc=${PIPESTATUS[0]}
+tr -d '\r' < "$ef" >&2
+[ "$rc" = 124 ] && echo "ws-op: 1Password の承認が ${t} 秒以内にありませんでした (Windows 側の承認ダイアログ / アプリのロックを確認)" >&2
+grep -q 'multiple accounts found' "$ef" && \
+  echo "ws-op: 1Password に複数アカウントがサインイン済みです。wsdeck.yaml の secrets.op.account に使うアカウント (例: my.1password.com) を指定してください (一覧: ws-op account list)" >&2
+grep -q 'invalid JSON in piped input' "$ef" && \
+  echo "ws-op: op は stdin が端末でないとき JSON を読みに行きます。stdin を使わない呼び出しは </dev/null で" >&2
+exit "$rc"

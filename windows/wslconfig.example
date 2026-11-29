@@ -1,0 +1,9 @@
+# Windows 側: %UserProfile%\.wslconfig にコピー → wsl --shutdown
+[wsl2]
+memory=16GB             # 並列エージェント数に応じて。目安: ワーカー1つ 1〜2GB
+processors=8
+vmIdleTimeout=-1        # アイドル停止を抑止 (herdr サーバとエージェントを保つ)
+networkingMode=mirrored # localhost を Windows と共有 (dev server をブラウザで確認しやすい)
+
+[experimental]
+autoMemoryReclaim=gradual

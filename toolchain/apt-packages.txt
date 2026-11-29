@@ -1,0 +1,15 @@
+# --- 基本 ---
+git gh jq sqlite3 age restic rclone git-filter-repo rsync curl unzip zip ca-certificates gnupg
+# --- C / C++ (Ubuntu 26.04: GCC 15 / LLVM 21 が既定) ---
+build-essential gdb clang clangd clang-format clang-tidy lld cmake ninja-build pkg-config ccache valgrind
+# --- PHP を mise でソースビルドするための依存 ---
+autoconf bison re2c libxml2-dev libssl-dev libcurl4-openssl-dev libonig-dev libzip-dev libsqlite3-dev libpq-dev
+libicu-dev libreadline-dev libgd-dev libjpeg-dev libpng-dev libwebp-dev libfreetype-dev libsodium-dev libargon2-dev libbz2-dev libgmp-dev libtidy-dev libxslt1-dev
+# --- Ruby を mise (ruby-build) でソースビルドするための依存 ---
+libyaml-dev libffi-dev zlib1g-dev libgdbm-dev libncurses-dev
+# --- Rails のネイティブ依存 (Active Storage の画像処理・PostgreSQL・MySQL) ---
+libvips-dev libvips-tools default-libmysqlclient-dev
+# --- DB クライアント (Laravel / Rails / Spring 共通) ---
+postgresql-client default-mysql-client redis-tools
+# --- rootless Docker ---
+uidmap dbus-user-session slirp4netns passt fuse-overlayfs
