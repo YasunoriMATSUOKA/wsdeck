@@ -234,11 +234,15 @@ case_init() { # ws case init <name> [--repo owner/name] [--existing]
   if [ $existing -eq 0 ]; then
     info "create private repo $repo from template $tmpl"
     gh_as "$vr" repo create "$repo" --private --template "$tmpl" >/dev/null
-    local i; for i in 1 2 3 4 5 6; do gh_as "$vr" repo view "$repo" --json name >/dev/null 2>&1 && break; sleep 2; done
+    # GitHub はテンプレートの中身を非同期で複製する。作成直後のリポは空のことがあり、そこで clone すると
+    # 下の CHANGE_ME の置換が空振りし、中身は後の pull で置換前のまま入ってくる (2026-11 実機で確認)。中身が届くまで待つ
+    local i got=0; for i in $(seq 1 30); do gh_as "$vr" api "repos/$repo/contents/case.yaml" --silent >/dev/null 2>&1 && { got=1; break; }; sleep 2; done
+    [ $got -eq 1 ] || die "テンプレートの中身が $repo に届きません (60 秒)。GitHub で中身を確認してから ws case init $name --existing"
   fi
   local host; host=$(pget '.github.host'); host=${host:-github.com}
   for i in 1 2 3 4 5; do git clone -q "https://$host/$repo.git" "$CASE" 2>/dev/null && break; sleep 3; done
   [ -d "$CASE/.git" ] || die "clone 失敗: $repo"
+  [ -f "$CASE/case.yaml" ] || { rm -rf -- "${CASE:?}"; die "$repo に case.yaml がありません (テンプレートの複製が終わっていない?)。少し待って ws case init $name --existing"; }
   ident_apply "$CASE" personal
   if [ -f "$CASE/case.yaml" ] && grep -q '^name: *CHANGE_ME' "$CASE/case.yaml"; then sed -i "s/^name: *CHANGE_ME.*/name: $name/" "$CASE/case.yaml"; fi
   [ -d "$CASE/env" ] && find "$CASE/env" -name '*.tpl' -exec sed -i "s/wsdeck-case-CHANGE_ME/wsdeck-case-$name/g" {} +

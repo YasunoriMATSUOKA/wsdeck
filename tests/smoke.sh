@@ -52,8 +52,15 @@ case "$1 $2" in
   "repo create") echo "GH_TOKEN=${GH_TOKEN:-} repo create $3" >> "$FAKE/gh-token.log"; repo="$3"; shift 3; tmpl=""
      while [ $# -gt 0 ]; do [ "$1" = --template ] && tmpl="$2"; shift; done
      mkdir -p "$R/$(dirname "$repo")"; git init -q --bare "$R/$repo.git"
-     if [ -n "$tmpl" ]; then w=$(mktemp -d); cp -a "$TEMPLATE_SRC/." "$w/"; git -C "$w" init -q; git -C "$w" config user.email t@x; git -C "$w" config user.name t; git -C "$w" add -A; git -C "$w" commit -qm init
-       git -C "$w" push -q "$R/$repo.git" HEAD:main; rm -rf -- "${w:?}"; fi;;
+     # 実機の GitHub と同じく、テンプレートの中身は非同期で入る: 作成直後は空で、contents API を 2 回問い合わせた後に届く
+     if [ -n "$tmpl" ]; then echo 2 > "$R/$repo.git/PENDING_TEMPLATE"; fi;;
+  "api repos/"*)
+     p="${2#repos/}"; repo="${p%%/contents/*}"
+     if [ -f "$R/$repo.git/PENDING_TEMPLATE" ]; then n=$(cat "$R/$repo.git/PENDING_TEMPLATE")
+       if [ "$n" -gt 0 ]; then echo $((n-1)) > "$R/$repo.git/PENDING_TEMPLATE"; exit 1; fi
+       w=$(mktemp -d); cp -a "$TEMPLATE_SRC/." "$w/"; git -C "$w" init -q; git -C "$w" config user.email t@x; git -C "$w" config user.name t; git -C "$w" add -A; git -C "$w" commit -qm init
+       git -C "$w" push -q "$R/$repo.git" HEAD:main; rm -rf -- "${w:?}" "$R/$repo.git/PENDING_TEMPLATE"; fi
+     [[ "$p" == */contents/* ]] && { git --git-dir="$R/$repo.git" cat-file -e "HEAD:${p#*/contents/}" 2>/dev/null || exit 1; }; exit 0;;
   "repo view")   [ -d "$R/$3.git" ];;
   "repo list")   o="$3"; noarch=0; for a in "$@"; do [ "$a" = --no-archived ] && noarch=1; done   # <owner>/<name>.git/ARCHIVED = アーカイブ済み
      for d in "$R/$o"/*.git; do [ -d "$d" ] || continue; [ $noarch -eq 1 ] && [ -f "$d/ARCHIVED" ] && continue; basename "$d" .git; done \
