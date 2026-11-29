@@ -169,6 +169,10 @@ export WSDECK_DEVICE=dev-a
 "$FW/install.sh" >/dev/null
 ws() { "$FW/bin/ws" "$@"; }
 
+# agmsgd (systemd のユーザーサービス) はシェルの環境変数を引き継がない → environment.d で同じ保存先を渡す (実機で確認)
+chk "agmsgd にも agmsg の保存先を渡す (environment.d)" grep -qx "AGMSG_STORAGE_PATH=$WS_ROOT/state/agmsg" "$HOME/.config/environment.d/60-wsdeck-agmsg.conf"
+chk "保存先は shell/ws.sh・ws と同じ" bash -c "grep -q 'AGMSG_STORAGE_PATH=\"\$WS_ROOT/state/agmsg\"' '$FW/shell/ws.sh' && grep -q 'AGMSG_STORAGE_PATH:-\$STATE/agmsg' '$FW/bin/ws'"
+
 # WSL から起動した Windows の exe は、端末に溜まった入力を読んで捨てる。シェル起動中 (.bashrc → shell/ws.sh) に
 # herdr が打ち込んだコマンドが消えて Claude Code が起動しなかった (実機で確認)。入力の要らない exe 呼び出しには </dev/null が必要
 # (op.exe は inject / item create で stdin を使い、ssh.exe・op-ssh-sign は git が stdin でやり取りするので対象外)
