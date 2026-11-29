@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ~/.zshrc / ~/.bashrc から source する
 export WS_ROOT="$HOME/work"
 export PATH="$HOME/.local/bin:$PATH"
@@ -22,7 +23,9 @@ wcd() { cd "$(ws path "$@")"; }
 # --- WSL ---
 if grep -qi microsoft /proc/version 2>/dev/null; then
   # appendWindowsPath=false でも VS Code と Explorer だけは使えるようにする
-  _winuser=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERNAME%' 2>/dev/null | tr -d '\r')
+  # Windows の exe は端末に溜まった入力を読んで捨てる。シェルの起動中に herdr (ws hq / ws pane) が打ち込んだ
+  # コマンドがここで消え、Claude Code が起動しなかった (2026-11 実機で確認)。exe には必ず </dev/null を渡す
+  _winuser=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERNAME%' </dev/null 2>/dev/null | tr -d '\r')
   [ -d "/mnt/c/Users/$_winuser/AppData/Local/Programs/Microsoft VS Code/bin" ] && \
     export PATH="$PATH:/mnt/c/Users/$_winuser/AppData/Local/Programs/Microsoft VS Code/bin"
   export PATH="$PATH:/mnt/c/Windows"

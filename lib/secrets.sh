@@ -279,7 +279,7 @@ ssh_exe()  { local s; s=$(pget '.secrets.ssh.exe'); [ -n "$s" ] && { echo "$s"; 
 sign_exe() { local s; s=$(pget '.secrets.ssh.sign_program'); [ -n "$s" ] && { echo "$s"; return; }; [ -n "${WSDECK_SSH_SIGN:-}" ] && { echo "$WSDECK_SSH_SIGN"; return; }
   local c; for c in /mnt/c/Users/*/AppData/Local/1Password/app/8/op-ssh-sign-wsl.exe /mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps/op-ssh-sign-wsl.exe; do [ -x "$c" ] && { echo "$c"; return; }; done; }
 win_home() { [ -n "${WSDECK_WIN_HOME:-}" ] && { echo "$WSDECK_WIN_HOME"; return; }
-  local u; u=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r'); [ -n "$u" ] && wslpath "$u"; }
+  local u; u=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r'); [ -n "$u" ] && wslpath "$u"; }   # exe には </dev/null (shell/ws.sh 参照)
 ssh_pubkey() { # ssh_pubkey <personal|case>  公開鍵 (秘密ではない) を 1Password から
   if [ "$1" = personal ]; then local r; r=$(pget '.secrets.refs.ssh_personal'); secret_read "${r:-op://wsdeck/github-personal-ssh/public key}" "$(op_acct_personal)"
   else local r=""; [ -f "$CASE_YAML" ] && r=$(cq '.github_account.ssh_ref // empty'); secret_read "${r:-op://$(case_op_vault)/github-case-ssh/public key}" "$(op_acct_case)"; fi; }

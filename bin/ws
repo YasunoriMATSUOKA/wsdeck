@@ -448,7 +448,7 @@ framework_scan() { # wsdeck-private (自動では消さない) に案件を示�
 report_path() { # 削除報告書は Windows 側 (ディストリ削除後も残る) の Documents へ。WSDECK_REPORT_DIR があればそれを優先
   local d="${WSDECK_REPORT_DIR:-}"
   if [ -z "$d" ] && is_wsl && [ -x /mnt/c/Windows/System32/cmd.exe ]; then
-    d=$(wslpath "$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')" 2>/dev/null)/Documents/wsdeck-deletion; fi
+    d=$(wslpath "$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r')" 2>/dev/null)/Documents/wsdeck-deletion; fi
   [ -n "$d" ] && [ -d "$(dirname "$d")" ] || d="${WSDECK_REPORT_DIR:-$WS_ROOT/../wsdeck-deletion}"
   echo "$d/$1-$(date +%Y%m%d-%H%M%S).md"; }
 
@@ -884,7 +884,7 @@ cmd_open() { local id="$1" what="${2:-vault}" p; require_task "$id"
   if [ "$what" = vault ] && is_wsl && command -v wslpath >/dev/null; then
     # Obsidian (Windows 側の vault clone) で開く
     local v; v=$(pget '.obsidian.vault_name'); v="${v:-$(case_name)}"
-    /mnt/c/Windows/explorer.exe "obsidian://open?vault=$(jq -rn --arg v "$v" '$v|@uri')&file=$(jq -rn --arg f "tasks/$id/task" '$f|@uri')" || true
+    /mnt/c/Windows/explorer.exe "obsidian://open?vault=$(jq -rn --arg v "$v" '$v|@uri')&file=$(jq -rn --arg f "tasks/$id/task" '$f|@uri')" </dev/null || true
   elif [ "$what" = code ] && command -v code >/dev/null; then code "$p"; else echo "$p"; fi; }
 
 archive_agmsg() { local id="$1" out="$2" sc="$AGMSG_DIR/scripts"; [ -x "$sc/history.sh" ] || return 0

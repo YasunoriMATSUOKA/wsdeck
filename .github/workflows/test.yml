@@ -11,6 +11,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y jq shellcheck git-filter-repo
       # snap 版 yq は厳格な隔離で /tmp を読めない (テストの設定は mktemp -d に置く) → 公式のバイナリを使う
       - run: sudo curl -fsSL -o /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64 && sudo chmod 755 /usr/local/bin/yq && yq --version
-      - run: shellcheck -S error bin/ws bin/ws-git-credential bin/ws-herdr-pane bin/ws-op bin/gh lib/secrets.sh install.sh uninstall.sh bootstrap/*.sh tests/smoke.sh
+      - run: shellcheck -S error bin/ws bin/ws-git-credential bin/ws-herdr-pane bin/ws-op bin/gh bin/ws-browser lib/secrets.sh shell/ws.sh install.sh uninstall.sh bootstrap/*.sh tests/smoke.sh
       - run: tests/smoke.sh
         env: { WSDECK_TEST_BACKEND: "${{ matrix.backend }}" }

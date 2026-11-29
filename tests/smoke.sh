@@ -169,6 +169,15 @@ export WSDECK_DEVICE=dev-a
 "$FW/install.sh" >/dev/null
 ws() { "$FW/bin/ws" "$@"; }
 
+# WSL から起動した Windows の exe は、端末に溜まった入力を読んで捨てる。シェル起動中 (.bashrc → shell/ws.sh) に
+# herdr が打ち込んだコマンドが消えて Claude Code が起動しなかった (実機で確認)。入力の要らない exe 呼び出しには </dev/null が必要
+# (op.exe は inject / item create で stdin を使い、ssh.exe・op-ssh-sign は git が stdin でやり取りするので対象外)
+bad_exe=$(grep -nE '(cmd|explorer|powershell)\.exe' "$FW"/shell/*.sh "$FW"/bin/* "$FW"/lib/*.sh | grep -vE '^\S+:[0-9]+:\s*#' | grep -vE '\[ -x |command -v ' | grep -v '</dev/null' || true)
+chk "Windows の exe 呼び出しは全て </dev/null (端末の入力を食べない)" test -z "$bad_exe"
+[ -z "$bad_exe" ] || echo "$bad_exe"
+# 実際の振る舞い: shell/ws.sh を読み込む間に溜まっていた入力が残ること (WSL では本物の cmd.exe を通る)
+chk "shell/ws.sh の読み込みで、溜まっていた入力が消えない" test "$(printf 'PENDING-INPUT\n' | bash -c "source '$FW/shell/ws.sh' >/dev/null 2>&1; cat")" = PENDING-INPUT
+
 # Windows PowerShell 5.1 (Windows 11 標準) は BOM の無い .ps1 を CP932 で読み、日本語で構文が壊れて全く動かない (実機で確認)
 for f in "$FW"/windows/*.ps1; do chk "$(basename "$f") は UTF-8 (BOM 付き)" test "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf; done
 
@@ -286,7 +295,9 @@ if "$FW/bin/gh" issue view 1 -R evil/x >/dev/null 2>&1; then ng "gh シム: 未�
 chk "credential helper: acme → 案件トークン" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | ws-git-credential get | grep -qx 'password=$TOK_C'"
 # git が IDE・cron・エージェントから呼ぶ credential helper は mise を有効にしていない PATH で動く。yq は mise の shims にだけある想定
 mkdir -p "$HOME/.local/share/mise/shims"; ln -sf "$(command -v yq)" "$HOME/.local/share/mise/shims/yq"
-nopath="$FW/bin:$T/bin"; for d in /usr/bin /bin; do [ -x "$d/yq" ] || nopath="$nopath:$d"; done
+# yq だけを除いた PATH を作る (GitHub の Ubuntu ランナーは /usr/bin/yq が入っているので、ディレクトリごと外すと jq なども消える)
+mkdir -p "$T/noyq"; for f in /usr/bin/* /bin/*; do n=$(basename "$f"); [ "$n" = yq ] || [ -e "$T/noyq/$n" ] || ln -s "$f" "$T/noyq/$n"; done
+nopath="$FW/bin:$T/bin:$T/noyq"
 chk "credential helper: mise を有効にしていない PATH でも動く" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | PATH='$nopath' '$FW/bin/ws-git-credential' get | grep -qx 'password=$TOK_C'"
 chk "credential helper: 未知 owner には返さない" bash -c "! printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | ws-git-credential get 2>/dev/null | grep -q password"
 if [ "$BACKEND" = op ]; then
