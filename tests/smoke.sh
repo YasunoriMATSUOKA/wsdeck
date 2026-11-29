@@ -173,7 +173,7 @@ if [ "$BACKEND" = op ]; then
   # エージェント・herdr から呼ばれると stdin が開いたままのことがある。op はそれを JSON として読みに行くため固まり得る
   timeout 60 "$FW/bin/ws" case init demo < <(sleep 90) >/dev/null 2>&1 && ok "case init (stdin が開いたままでも固まらない)" || ng "case init (stdin が開いたままでも固まらない)"
 else
-chk "case init (テンプレから private リポ作成)" ws case init demo
+ws case init demo > "$T/init.log" 2>&1 && ok "case init (テンプレから private リポ作成)" || { ng "case init (テンプレから private リポ作成)"; tail -5 "$T/init.log"; }
 fi
 chk "case.yaml の name 置換" grep -q '^name: demo' "$WS_ROOT/case/case.yaml"
 chk ".sops.yaml に master 宛先" grep -q age1master "$WS_ROOT/secrets/.sops.yaml"

@@ -14,6 +14,9 @@ install -m 600 "$t" "$t.2" && [ "$(stat -c %a "$t.2")" = 600 ] && ok "install -m
 d=$(date '+%Y-%m-%d'); find "$t" -newermt "$d 00:00" | grep -q . && ok "find -newermt" || ng "find -newermt"
 du -sh "$t" >/dev/null && ok "du -sh" || ng "du"
 for c in git gh jq yq sqlite3 sops age node herdr; do command -v $c >/dev/null && ok "$c: $($c --version 2>&1 | head -1)" || ng "$c 未導入"; done
+# ws が使う yq は mikefarah/yq v4。apt の yq (kislyuk 版) は yq -i で YAML を JSON に書き換え、snap 版は /tmp などを読めない
+yq --version 2>&1 | grep -q mikefarah && ok "yq は mikefarah/yq ($(command -v yq))" || ng "yq が mikefarah/yq ではありません ($(command -v yq)): apt の yq を外し mise の yq を使う"
+t=$(mktemp); echo 'a: 1' > "$t"; [ "$(yq -o=json '.a' "$t" 2>/dev/null)" = 1 ] && ok "yq で /tmp のファイルを読める" || ng "yq が /tmp のファイルを読めません (snap 版?)"; rm -f "$t"
 rm -f "$t" "$t.2"
 [ $FAIL -eq 0 ] && echo "all ok" || echo "NG あり: 一時的に GNU 版へ戻すなら sudo apt install coreutils-from-gnu"
 echo "--- toolchain (mise) ---"

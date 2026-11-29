@@ -38,7 +38,11 @@ is_wsl(){ grep -qi microsoft /proc/version 2>/dev/null; }
 
 # ---------- config (YAML は yq で一度 JSON 化し、以降は jq) ----------
 y2j() { yq -o=json '.' "$1" 2>/dev/null || yq '.' "$1"; }
-_PJ=""; pj() { [ -n "$_PJ" ] || { [ -f "$PCFG" ] && _PJ=$(y2j "$PCFG") || _PJ='{}'; }; printf '%s' "$_PJ"; }
+_PJ=""; pj() { # 設定ファイルが在るのに読めない (yq が無い・snap 版 yq が /tmp 等を読めない) ときは、空として進まずに止める
+  if [ -z "$_PJ" ]; then
+    if [ -f "$PCFG" ]; then _PJ=$(y2j "$PCFG") && [ -n "$_PJ" ] || die "設定を読めません: $PCFG (yq を確認。mikefarah/yq v4 が必要。snap 版は /tmp などを読めない)"
+    else _PJ='{}'; fi
+  fi; printf '%s' "$_PJ"; }
 pget() { pj | jq -r "$1 // empty"; }
 _CJ=""
 ORG_REPOS="$STATE/org-repos"   # orgs.<owner>.all: true の一覧 (ws case sync が gh repo list で更新): <owner>.json = [{name, default_branch}]
