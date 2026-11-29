@@ -45,7 +45,8 @@ sudo systemctl disable --now docker.service docker.socket containerd.service 2>/
 curl -fsSL https://herdr.dev/install.sh | sh
 mkdir -p ~/.config/herdr ~/.claude ~/.codex
 [ -f ~/.config/herdr/config.toml ] || herdr --default-config > ~/.config/herdr/config.toml
-npm i -g agmsg && agmsg install
+# agmsg install は対話式 (Command name [agmsg]: など) で、無人実行だとここで止まる → 全て既定値 (Enter) で答える
+npm i -g agmsg && agmsg install < <(yes '')
 echo "== Claude Code / Codex CLI を公式手順で入れてください (ログインは案件ディストリで) =="
 git config --global core.autocrlf input
 git config --global push.autoSetupRemote true

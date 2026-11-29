@@ -162,6 +162,9 @@ export WSDECK_DEVICE=dev-a
 "$FW/install.sh" >/dev/null
 ws() { "$FW/bin/ws" "$@"; }
 
+# Windows PowerShell 5.1 (Windows 11 標準) は BOM の無い .ps1 を CP932 で読み、日本語で構文が壊れて全く動かない (実機で確認)
+for f in "$FW"/windows/*.ps1; do chk "$(basename "$f") は UTF-8 (BOM 付き)" test "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" = efbbbf; done
+
 # ---- case init / sync ----
 export R2_ACCESS_KEY_ID=k R2_SECRET_ACCESS_KEY=s
 if [ "$BACKEND" = op ]; then

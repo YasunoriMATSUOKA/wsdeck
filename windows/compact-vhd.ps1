@@ -1,4 +1,4 @@
-# 管理者 PowerShell で実行。tasks を close して中身を消しても、Windows 側の ext4.vhdx は自動では縮まない。
+﻿# 管理者 PowerShell で実行。tasks を close して中身を消しても、Windows 側の ext4.vhdx は自動では縮まない。
 # 月1回 / 大きな close の後に実行する。事前に WSL 内で:  sudo fstrim -av
 param([string]$Distro = "Ubuntu-26.04")
 $vhd = (Get-ChildItem "$env:LOCALAPPDATA\Packages" -Recurse -Filter ext4.vhdx -ErrorAction SilentlyContinue |

@@ -24,8 +24,28 @@ if command -v composer >/dev/null && [ $CHECK -eq 0 ]; then composer global requ
 command -v laravel >/dev/null && ok "laravel installer $(laravel --version 2>/dev/null | tail -1)" || ng "laravel installer"
 # Laravel が要求する拡張 (+ よく使う DB / 画像 / 国際化)
 need_ext="bcmath ctype curl dom fileinfo filter mbstring openssl pcre pdo pdo_sqlite pdo_pgsql pdo_mysql session tokenizer xml zip intl gd sodium"
+# mise の php (vfox-php) は --with-sodium なしでビルドされる (libsodium-dev があっても入らない。2026-11 実機で確認)。
+# 足りない拡張のうちソース同梱のもの (sodium) は、同じ版のソースから phpize で共有拡張としてビルドして conf.d で有効にする
+php_ext_build() { # php_ext_build <ext>
+  local e="$1" v d tmp sum want
+  command -v phpize >/dev/null && command -v php-config >/dev/null || return 1
+  v=$(php -r 'echo PHP_VERSION;'); d=$(php -r 'echo dirname(php_ini_scanned_files() ? explode(",", php_ini_scanned_files())[0] : "");' 2>/dev/null)
+  [ -n "$d" ] && [ -d "$d" ] || d="$(dirname "$(dirname "$(command -v php-config)")")/conf.d"
+  tmp=$(mktemp -d)
+  want=$(curl -fsSL "https://www.php.net/releases/index.php?json&version=$v" | jq -r '.source[]? | select(.filename|endswith(".tar.xz")) | .sha256' | head -1)
+  curl -fsSL -o "$tmp/php.tar.xz" "https://www.php.net/distributions/php-$v.tar.xz" || { rm -rf -- "${tmp:?}"; return 1; }
+  sum=$(sha256sum "$tmp/php.tar.xz" | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$sum" = "$want" ] || { echo "     php-$v.tar.xz の SHA-256 が php.net の値と一致しません (中止)" >&2; rm -rf -- "${tmp:?}"; return 1; }
+  tar -xJf "$tmp/php.tar.xz" -C "$tmp" "php-$v/ext/$e" || { rm -rf -- "${tmp:?}"; return 1; }
+  ( cd "$tmp/php-$v/ext/$e" && phpize >/dev/null && ./configure -q --with-php-config="$(command -v php-config)" >/dev/null \
+      && make -s -j"$(nproc)" >/dev/null && make -s install >/dev/null ) || { rm -rf -- "${tmp:?}"; return 1; }
+  mkdir -p "$d"; echo "extension=$e" > "$d/$e.ini"; rm -rf -- "${tmp:?}"; }
 missing=""; for e in $need_ext; do php -m 2>/dev/null | grep -qix "$e" || missing="$missing $e"; done
-[ -z "$missing" ] && ok "PHP 拡張 (Laravel 必須 + DB/intl/gd)" || ng "PHP 拡張が不足:$missing (apt の -dev を入れて mise uninstall php && mise install php)"
+if [ $CHECK -eq 0 ] && [[ " $missing " == *" sodium "* ]]; then
+  php_ext_build sodium && ok "PHP 拡張 sodium をビルドして有効化" || ng "PHP 拡張 sodium のビルドに失敗"
+  missing=""; for e in $need_ext; do php -m 2>/dev/null | grep -qix "$e" || missing="$missing $e"; done
+fi
+[ -z "$missing" ] && ok "PHP 拡張 (Laravel 必須 + DB/intl/gd/sodium)" || ng "PHP 拡張が不足:$missing (sodium は toolchain/frameworks.sh が自動でビルド。それ以外は apt の -dev を入れて mise uninstall php && mise install php)"
 
 # ---------------- Rails (Ruby) ----------------
 step "Rails: bundler / rails / ネイティブ依存"
@@ -73,7 +93,11 @@ command -v flask >/dev/null && ok "$(flask --version 2>/dev/null | head -1)" || 
 step "共通: DB クライアント / Docker (Sail・Testcontainers 用)"
 for c in psql mysql redis-cli sqlite3; do command -v $c >/dev/null && ok "$c" || ng "$c"; done
 docker compose version >/dev/null 2>&1 && ok "docker compose $(docker compose version --short)" || ng "docker compose"
-[ -n "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-}" ] && ok "Testcontainers: rootless socket 設定済み" || ng "Testcontainers 用の環境変数 (shell/ws.sh を source)"
+if [ -n "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-}" ]; then ok "Testcontainers: rootless socket 設定済み"
+elif ! grep -q 'wsdeck/shell' "$HOME/.bashrc" 2>/dev/null; then echo "--   Testcontainers 用の環境変数: ベースでは未設定で正常 (案件ディストリの install.sh が shell/ws.sh を読み込む)"
+else ng "Testcontainers 用の環境変数 (新しいシェルを開くか source ~/.bashrc)"; fi
 
 echo; [ $FAIL -eq 0 ] && echo "frameworks: all ok" || echo "frameworks: NG あり (上記)"
+# 導入モードは 1 つ失敗しても base-setup.sh を止めない。--check は NG があれば非 0 (check-ubuntu2604.sh が集計する)
+[ $CHECK -eq 1 ] && exit $FAIL
 exit 0

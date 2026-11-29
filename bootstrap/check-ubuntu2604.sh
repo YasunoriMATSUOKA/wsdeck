@@ -20,11 +20,12 @@ t=$(mktemp); echo 'a: 1' > "$t"; [ "$(yq -o=json '.a' "$t" 2>/dev/null)" = 1 ] &
 rm -f "$t" "$t.2"
 [ $FAIL -eq 0 ] && echo "all ok" || echo "NG あり: 一時的に GNU 版へ戻すなら sudo apt install coreutils-from-gnu"
 echo "--- toolchain (mise) ---"
+ver() { case "$1" in go) go version;; gradle) gradle -v 2>/dev/null | grep -m1 Gradle;; java) java -version 2>&1 | head -1;; *) "$1" --version 2>&1 | head -1;; esac; }
 for c in node java mvn gradle go php composer rustc cargo ruby bundle gcc g++ clang cmake ninja; do
-  command -v $c >/dev/null && ok "$c: $($c --version 2>&1 | head -1)" || ng "$c 未導入"; done
+  command -v $c >/dev/null && ok "$c: $(ver $c)" || ng "$c 未導入"; done
 echo "--- docker ---"
 command -v docker >/dev/null && ok "docker: $(docker --version)" || ng "docker 未導入"
 docker compose version >/dev/null 2>&1 && ok "compose: $(docker compose version --short)" || ng "docker compose plugin"
 command -v dockerd-rootless-setuptool.sh >/dev/null && ok "rootless extras" || ng "docker-ce-rootless-extras"
-"$(dirname "$0")/../toolchain/frameworks.sh" --check
-[ "$FAIL" -eq 0 ] && echo "all ok (toolchain 含む)"
+"$(dirname "$0")/../toolchain/frameworks.sh" --check || FAIL=1
+[ "$FAIL" -eq 0 ] && echo "all ok (toolchain 含む)" || echo "NG あり (toolchain 含む。上記の NG 行を確認)"

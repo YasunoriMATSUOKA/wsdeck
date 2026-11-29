@@ -1,4 +1,4 @@
-<#
+﻿<#
   wsdeck.ps1 — Windows 側で案件ディストリを管理する (1案件 = 1 WSL ディストリ)
 
   .\wsdeck.ps1 base-export   [-Source Ubuntu-26.04]       ベースを tar に書き出す (base-setup.sh 実行後)
