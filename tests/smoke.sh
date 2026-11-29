@@ -296,7 +296,9 @@ chk "credential helper: acme → 案件トークン" bash -c "printf 'protocol=h
 # git が IDE・cron・エージェントから呼ぶ credential helper は mise を有効にしていない PATH で動く。yq は mise の shims にだけある想定
 mkdir -p "$HOME/.local/share/mise/shims"; ln -sf "$(command -v yq)" "$HOME/.local/share/mise/shims/yq"
 # yq だけを除いた PATH を作る (GitHub の Ubuntu ランナーは /usr/bin/yq が入っているので、ディレクトリごと外すと jq なども消える)
-mkdir -p "$T/noyq"; for f in /usr/bin/* /bin/*; do n=$(basename "$f"); [ "$n" = yq ] || [ -e "$T/noyq/$n" ] || ln -s "$f" "$T/noyq/$n"; done
+# (/bin は /usr/bin へのリンクで同じ名前が 2 度来る。ランナーにはリンク先の無いリンクもあり、-e だけだと ln が失敗して set -e で止まる)
+mkdir -p "$T/noyq"; for f in /usr/bin/* /bin/*; do n=$(basename "$f"); [ "$n" = yq ] && continue
+  [ -e "$T/noyq/$n" ] || [ -L "$T/noyq/$n" ] || ln -s "$f" "$T/noyq/$n" 2>/dev/null || true; done
 nopath="$FW/bin:$T/bin:$T/noyq"
 chk "credential helper: mise を有効にしていない PATH でも動く" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | PATH='$nopath' '$FW/bin/ws-git-credential' get | grep -qx 'password=$TOK_C'"
 chk "credential helper: 未知 owner には返さない" bash -c "! printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | ws-git-credential get 2>/dev/null | grep -q password"
