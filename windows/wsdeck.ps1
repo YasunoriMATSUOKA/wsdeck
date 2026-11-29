@@ -36,8 +36,9 @@ function Write-WTProfile($n) {
   $json = @{ profiles = @(@{
       name = "案件 $n"; commandline = "wsl.exe -d $d --cd ~ -- bash -lc `"herdr session attach work || herdr`""
       tabTitle = $n; suppressApplicationTitle = $true; hidden = $false }) } | ConvertTo-Json -Depth 5
-  Set-Content -Encoding UTF8 -Path (Join-Path $Fragment "$d.json") -Value $json
-  Write-Host "Windows Terminal に「案件 $n」プロファイルを追加 (再起動後に表示)"
+  # PowerShell 5.1 の Set-Content -Encoding UTF8 は BOM を付ける。JSON は BOM なしで書く
+  [System.IO.File]::WriteAllText((Join-Path $Fragment "$d.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host "Windows Terminal に「案件 $n」プロファイルを追加 (Windows Terminal を全て閉じて起動し直すと表示)"
 }
 
 function Import-Case($n) {

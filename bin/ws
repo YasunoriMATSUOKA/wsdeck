@@ -887,7 +887,9 @@ cmd_open() { local id="$1" what="${2:-vault}" p; require_task "$id"
   elif [ "$what" = code ] && command -v code >/dev/null; then code "$p"; else echo "$p"; fi; }
 
 archive_agmsg() { local id="$1" out="$2" sc="$AGMSG_DIR/scripts"; [ -x "$sc/history.sh" ] || return 0
-  local agents a; agents=$("$sc/team.sh" "$AGMSG_TEAM" --json 2>/dev/null | jq -r '.. | strings' | grep -E "^$id(-|$)" | sort -u || true)
+  # agmsg v1.9 の team.sh は、チームがまだ無いと --json でも「Team not found: <team>」を stdout に出して 1 で終わる (実機で確認)
+  local js agents a; js=$("$sc/team.sh" "$AGMSG_TEAM" --json 2>/dev/null) || js='[]'
+  agents=$(jq -r '.. | strings' <<<"$js" 2>/dev/null | grep -E "^$id(-|$)" | sort -u || true)
   { echo "# agmsg history: $id ($(today))"; for a in $agents; do echo; echo "## $a"; "$sc/history.sh" "$AGMSG_TEAM" "$a" 5000 || true; done; } > "$out/agmsg.md"; }
 archive_herdr() { local id="$1" out="$2" st="$TASKS/$1/.herdr"; command -v herdr >/dev/null && [ -f "$st" ] || return 0
   local ws pane label; ws=$(head -1 "$st")
