@@ -329,7 +329,17 @@ if [ "$BACKEND" = op ]; then
   for k in gpg.format user.signingkey gpg.ssh.program commit.gpgsign; do git -C "$WS_ROOT/mirrors/acme/api.git" config --unset "$k" || true; done
   cp "$T/cfg.bak" "$WSDECK_CONFIG"
 fi
+# 偽 agmsg (v1.9.2 に合わせる): team.sh はチームが無いと --json でも素のテキストを stdout に出して 1 で終わる。
+# join.sh <team> <agent> <type> <project> は呼ばれた引数を記録する。agmsg 自身は AGMSG_TEAM を読まない
+AG="$HOME/.agents/skills/agmsg/scripts"; mkdir -p "$AG"
+printf '#!/usr/bin/env bash\nf="$FAKE/agmsg-team-$1.json"; [ -f "$f" ] || { echo "Team not found: $1"; exit 1; }; cat "$f"\n' > "$AG/team.sh"
+printf '#!/usr/bin/env bash\necho "messages of $2"\n' > "$AG/history.sh"
+printf '#!/usr/bin/env bash\necho "$1 $2 $3 $4 storage=${AGMSG_STORAGE_PATH:-}" >> "$FAKE/agmsg-join.log"\n' > "$AG/join.sh"; chmod +x "$AG"/*.sh
 chk "herdr ペイン起動" ws pane "$id" labs-api
+chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
+chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
+chk "hq ペイン起動" ws hq
+chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
 echo hello > "$WS_ROOT/data/ml-pipeline/data/raw/x.csv"
 WS_AGENT=t ws log "$id" "テスト: やり直しが発生" >/dev/null
 chk "digest" bash -c "'$FW/bin/ws' digest | grep -q '$id'"
@@ -345,10 +355,6 @@ chk "復元されたデータ" grep -q hello "$WS_ROOT/data/ml-pipeline/data/raw
 (cd "$WS_ROOT/tasks/$id/api" && echo z >> README.md && git commit -qam wip)
 chk "worktree のコミット作者 = 案件" test "$(git -C "$WS_ROOT/tasks/$id/api" log -1 --format=%ae)" = me@acme.example
 if ws close "$id" >/dev/null 2>&1; then ng "未push で close が止まる"; else ok "未push で close が止まる"; fi
-# 偽 agmsg (v1.9.2 に合わせる): team.sh はチームが無いと --json でも素のテキストを stdout に出して 1 で終わる
-AG="$HOME/.agents/skills/agmsg/scripts"; mkdir -p "$AG"
-printf '#!/usr/bin/env bash\nf="$FAKE/agmsg-team-$1.json"; [ -f "$f" ] || { echo "Team not found: $1"; exit 1; }; cat "$f"\n' > "$AG/team.sh"
-printf '#!/usr/bin/env bash\necho "messages of $2"\n' > "$AG/history.sh"; chmod +x "$AG"/*.sh
 idz=$(ws q agmsg-none 2>/dev/null)
 ws close "$idz" > "$T/close0.log" 2>&1 && ok "close (agmsg のチームがまだ無い)" || ng "close (agmsg のチームがまだ無い)"
 chk "close: チームが無くても jq のエラーを出さない" bash -c "! grep -q 'parse error' '$T/close0.log'"

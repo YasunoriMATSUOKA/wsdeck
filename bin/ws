@@ -24,7 +24,8 @@ WORKLOG="$WS_ROOT/worklog"
 MIRRORS="$WS_ROOT/mirrors"; TASKS="$WS_ROOT/tasks"; DATA="$WS_ROOT/data"
 SECRETS="$WS_ROOT/secrets"; STATE="$WS_ROOT/state"
 AGMSG_DIR="${AGMSG_DIR:-$HOME/.agents/skills/agmsg}"
-AGMSG_TEAM="${AGMSG_TEAM:-work}"
+AGMSG_TEAM="${AGMSG_TEAM:-work}"   # wsdeck の約束事 (agmsg 自身はこの変数を読まない。ws が join.sh に渡す)
+export AGMSG_STORAGE_PATH="${AGMSG_STORAGE_PATH:-$STATE/agmsg}"   # agmsg の DB を作業ルート配下に (shell/ws.sh と同じ。IDE 等から呼ばれても揃える)
 EVENTS="$STATE/events.jsonl"
 DEVICE="${WSDECK_DEVICE:-$(cat /etc/hostname 2>/dev/null || hostname)}"   # WSL では Windows のコンピュータ名
 HO_DIR="$VAULT/.handoff"       # 引き継ぎの台帳 (vault = GitHub で共有): lock.json / pending/ / done/ / recipients
@@ -1227,10 +1228,18 @@ cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=c
   local path; path=$(cmd_add "$id" "$spec"); local name; name=$(tr 'A-Z_.@' 'a-z---' <<<"$id-$spec")
   local boot="/agmsg actas $name"; [ "$agent" = codex ] && boot="\$agmsg actas $name"; [ -n "$prompt" ] && boot="$boot — その後: $prompt"
   local bin=claude; [ "$agent" = codex ] && bin=codex
+  agmsg_join "$name" "$( [ "$agent" = codex ] && echo codex || echo claude-code )" "$path"
   # 引き継ぎ後は直前の会話を再開する (Claude Code: --continue / Codex: resume --last)
   [ $resume -eq 1 ] && { if [ "$agent" = codex ]; then bin="codex resume --last"; else bin="claude --continue"; fi; }
   ws-herdr-pane "$id" --label "$spec" --cwd "$path" -- "export WS_TASK=$id WS_AGENT=$name; $bin $(sq "$boot")"; }
-cmd_hq() { ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
+# agmsg の /agmsg actas <name> は、未登録の名前だと「どのチームに入るか」を決めずに join しようとする
+# (チーム名を人に聞く・勝手に決める)。hq とワーカーが同じチームに揃うよう、起動前に ws がチーム work へ登録しておく。
+# join.sh は登録済みの名前なら登録を足すだけなので、毎回呼んでよい (handoff 後の再起動も同じ)。
+agmsg_join() { # agmsg_join <name> <type: claude-code|codex> <project dir>
+  local sc="$AGMSG_DIR/scripts"; [ -x "$sc/join.sh" ] || return 0
+  "$sc/join.sh" "$AGMSG_TEAM" "$1" "$2" "$3" >/dev/null 2>&1 || warn "agmsg のチーム $AGMSG_TEAM に $1 を登録できません (agmsg doctor で確認)"; }
+cmd_hq() { mkdir -p "$WS_ROOT/hq"; agmsg_join hq claude-code "$WS_ROOT/hq"
+  ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
 
 usage() { cat <<'EOF'
 ws — wsdeck (1案件 = 1 WSL ディストリ)
