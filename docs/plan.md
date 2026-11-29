@@ -433,14 +433,14 @@ PR の安全策: 1 日の上限(`kaizen.max_prs_per_day`、既定 2)、同趣旨
 
 ### 実機で確かめること
 
-- [ ] `base-setup.sh` と `check-ubuntu2604.sh` が Ubuntu 26.04 で全部 ok
-- [ ] `case-new` でディストリが作られ、既定ユーザーで起動し、Windows Terminal にプロファイルが出る
-- [ ] テンプレから案件リポが private で作られ、Windows 側 clone を Obsidian で開けて Obsidian Git が同期する
+- [x] `base-setup.sh` と `check-ubuntu2604.sh` が Ubuntu 26.04 で全部 ok (2026-11-29。PHP の sodium は frameworks.sh が自動でビルド、agmsg の対話は既定値で自動応答)
+- [ ] `case-new` でディストリが作られ、既定ユーザーで起動し、Windows Terminal にプロファイルが出る (作成・既定ユーザーは確認済み 2026-11-29。WT の表示は未確認)
+- [ ] テンプレから案件リポが private で作られ、Windows 側 clone を Obsidian で開けて Obsidian Git が同期する (private 作成と Windows 側 clone は確認済み 2026-11-29。fine-grained PAT で可。Obsidian での同期は未確認)
 - [ ] `ws backup init` と `ws backup` が R2 に書け、`ws restore data` で戻せる
 - [ ] herdr のペイン ID 抽出(`w1:p2` 形式)と agmsg の名前規則が実際の出力と合う
 - [ ] `/kaizen` が draft PR を `wsdeck-private` に作り、1 日の上限で止まる
 - [ ] 試験案件で `ws case end` `--dry-run → ws case end → 各 PC で case-remove まで通し、削除報告書の内容と、GitHub・R2・worklog に何も残らないことを確認`できる(本番前に必ず一度)
-- [ ] `ws accounts status` が全部 ok。案件リポへの push が案件アカウント、kaizen PR が個人アカウントになる(GitHub 上の表示で確認)
+- [ ] `ws accounts status` が全部 ok。案件リポへの push が案件アカウント、kaizen PR が個人アカウントになる(GitHub 上の表示で確認) (accounts status は 3 案件で全部 ok 2026-11-29。push と PR の表示は未確認)
 - [ ] 案件側が Enterprise Managed Users の場合、そのアカウントで `gh auth login` でき、個人リポに触れないこと
 - [ ] ベースで `mise install` と `frameworks.sh` が通り、`ws toolchain doctor` が全部 ok(PHP と Ruby はソースビルドなので初回は時間がかかる)
 - [ ] 2 つの案件ディストリで同時に `docker compose up` して衝突しないこと、Windows のブラウザから `localhost:<port>` で見られること

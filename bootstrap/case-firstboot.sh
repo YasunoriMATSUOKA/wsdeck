@@ -142,7 +142,11 @@ elif [ "$mode" = new ]; then
     cl=$(GH_TOKEN="$(ws _token case)" gh api user -q .login) || { echo "案件の PAT を読めません (ws secrets status)"; exit 1; }
   fi
   echo "== 6. 案件アカウントのコミット作者 =="
-  read -r -p "案件でのコミット名 (例: Taro Yamada): " cname; read -r -p "案件でのコミット email: " cemail
+  read -r -p "案件でのコミット名 (例: Taro Yamada): " cname
+  # 説明文ごと貼り付けると、それがそのまま作者 email になる (実機で発生) → 空白・括弧を含むものは聞き直す
+  while :; do read -r -p "案件でのコミット email: " cemail
+    [[ "$cemail" =~ ^[^[:space:]@()]+@[^[:space:]@()]+\.[^[:space:]@()]+$ ]] && break
+    echo "   email の形式ではありません (空白・括弧を含めず、アドレスだけを入力): $cemail"; done
   yq -i ".github_account.login = \"$cl\" | .github_account.name = \"$cname\" | .github_account.email = \"$cemail\"" ~/work/case/case.yaml
   ws accounts sync >/dev/null
   ws backup init || echo "R2 の初期化に失敗: 鍵を直して ws backup init"
