@@ -284,6 +284,10 @@ chk "Issue 参照は案件アカウント" grep -q "GH_TOKEN=$TOK_C issue view" 
 (cd "$WS_ROOT/case" && "$FW/bin/gh" issue view 4 >/dev/null 2>&1); chk "gh シム: 案件 vault では個人アカウント" bash -c "tail -1 '$FAKE/gh-token.log' | grep -q 'GH_TOKEN=$TOK_P issue view'"
 if "$FW/bin/gh" issue view 1 -R evil/x >/dev/null 2>&1; then ng "gh シム: 未知 owner を拒否"; else ok "gh シム: 未知 owner を拒否"; fi
 chk "credential helper: acme → 案件トークン" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | ws-git-credential get | grep -qx 'password=$TOK_C'"
+# git が IDE・cron・エージェントから呼ぶ credential helper は mise を有効にしていない PATH で動く。yq は mise の shims にだけある想定
+mkdir -p "$HOME/.local/share/mise/shims"; ln -sf "$(command -v yq)" "$HOME/.local/share/mise/shims/yq"
+nopath="$FW/bin:$T/bin"; for d in /usr/bin /bin; do [ -x "$d/yq" ] || nopath="$nopath:$d"; done
+chk "credential helper: mise を有効にしていない PATH でも動く" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | PATH='$nopath' '$FW/bin/ws-git-credential' get | grep -qx 'password=$TOK_C'"
 chk "credential helper: 未知 owner には返さない" bash -c "! printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | ws-git-credential get 2>/dev/null | grep -q password"
 if [ "$BACKEND" = op ]; then
   chk "gh の保存トークンを一度も使っていない" test ! -e "$FAKE/gh-noauth.log"

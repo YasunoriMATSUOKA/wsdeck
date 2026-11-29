@@ -11,6 +11,9 @@
 #     secrets/     sops+age 暗号化 (.env と バックアップ鍵)
 #     state/       agmsg DB・ws イベントログ
 set -euo pipefail
+# yq / sops などは mise が入れるので、mise を有効にしたシェル (= 普段の端末) でしか PATH に無い。
+# git の credential helper・gh シム・IDE・cron から呼ばれても動くように、無ければ mise の shims を足す (2026-11 実機で確認)
+command -v yq >/dev/null 2>&1 || PATH="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims:$PATH"
 
 WS_ROOT="${WS_ROOT:-$HOME/work}"
 WSDECK_HOME="${WSDECK_HOME:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
