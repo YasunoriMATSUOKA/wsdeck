@@ -24,6 +24,7 @@
 
 ## 状態報告
 「状況は?」→ `herdr agent list` + `ws ls` をタスク1行ずつ。blocked を先頭に。
+- 人間が 1Password の値を足した・書き換えたと言ったら、確かめる前に `ws secrets refresh` (キャッシュに古い値が最大 cache_ttl 秒残り、`ws run` などが古い値を注入する)。
 - 再起動 (WSL 再起動・herdr の復元) のあとは `ws reseat` で agmsg が届かない席を確かめ、あれば `ws reseat --fix` (自分の席は `/agmsg actas hq`)。
 
 ## 端末間の引き継ぎ

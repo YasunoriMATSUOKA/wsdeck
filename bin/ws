@@ -1275,7 +1275,7 @@ ws — wsdeck (1案件 = 1 WSL ディストリ)
             ws close <id> | ws delete <id> [--force] | ws gc [--rm-orphans]
  env        ws env sync | serve [start|stop] | edit <alias>/<name> | import <alias>/<name> <file> | rm <alias>/<name> | status
             ws run -- <cmd...>   (worktree 内で: 1Password / sops の値を環境変数で注入して実行。ファイルを書かない)
- 秘密情報   ws secrets status | unlock | lock | audit [--brief] | init | migrate   (docs/secrets.md)
+ 秘密情報   ws secrets status | unlock | lock | refresh | audit [--brief] | init | migrate   (docs/secrets.md)
  データ     ws data ls | scan [SIZE]
  バックアップ ws backup [records|secrets|state|data|all] [--tag T] | ls | check | prune | init
             ws restore <kind> [--snapshot ID] [--target DIR] [--apply] [--include PATH]

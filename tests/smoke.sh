@@ -311,6 +311,7 @@ if [ "$BACKEND" = op ]; then
   n1=$(grep -c '^op read' "$FAKE/op.log"); ws _token case >/dev/null; ws _token case >/dev/null; n2=$(grep -c '^op read' "$FAKE/op.log")
   chk "RAM キャッシュで 1Password への問い合わせを抑える" test "$n1" = "$n2"
   ws secrets lock >/dev/null 2>&1; ws _token case >/dev/null; chk "lock でキャッシュを破棄" test "$(grep -c '^op read' "$FAKE/op.log")" -gt "$n2"
+  n3=$(grep -c '^op read' "$FAKE/op.log"); ws secrets refresh >/dev/null 2>&1; ws _token case >/dev/null; chk "refresh でキャッシュを破棄" test "$(grep -c '^op read' "$FAKE/op.log")" -gt "$n3"
   # .env: 1Password 参照のテンプレ → ws run で環境変数に注入 (ファイルは書かない)
   mkdir -p "$FAKE/op/wsdeck-case-demo/api-env" "$WS_ROOT/case/env"; printf 'p@ss$word`x`' > "$FAKE/op/wsdeck-case-demo/api-env/DB_PASSWORD"
   printf 'DB_HOST=localhost\nDB_PASSWORD={{ op://wsdeck-case-demo/api-env/DB_PASSWORD }}\n' > "$WS_ROOT/case/env/api.env.tpl"
