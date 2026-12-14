@@ -150,7 +150,7 @@ identity: { name: Me Personal, email: me@personal.example }
 github: { host: "$FAKE/gh", protocol: https, personal_login: me, case_repo_owner: me, case_repo_prefix: case-, case_template: me/tmpl, worklog_repo: me/worklog, framework_repo: me/wsdeck-private }
 r2: { account_id: acct, bucket: b, prefix: cases }
 age: { master_recipient: age1master }
-kaizen: { max_prs_per_day: 2 }
+kaizen: { allow_paths: [bin/] }
 EOF
 if [ "$BACKEND" = op ]; then
   cat >> "$WSDECK_CONFIG" <<'EOF'

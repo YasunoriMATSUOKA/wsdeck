@@ -55,7 +55,6 @@ backup:
 age:
   master_recipient: age1...             # 復旧用マスター公開鍵。秘密鍵はパスワードマネージャのみ
 kaizen:
-  max_prs_per_day: 2
   allow_paths: [skills/, templates/, hq/, bin/, case-template/, private/, docs/]
   deny_paths: [private/wsdeck.yaml, .github/]
 ```
@@ -405,7 +404,7 @@ ws restore data --snapshot 1a2b3c4d --include ml-pipeline/models   # 一部だ�
 | B. 人間の慣習 | 指示が粗くやり直しが多い、レビュー待ちを溜める、close 忘れ | worklog の `growth/plan.md` を更新 |
 | C. 知識・経験 | 同じ領域の調査や質問が繰り返される | 同上(学ぶもの・目安時間・完了条件を 1 週間分) |
 
-PR の安全策: 1 日の上限(`kaizen.max_prs_per_day`、既定 2)、同趣旨の未マージ PR があれば作らない、`allow_paths` の中だけ変更し `deny_paths` は触らない、`tests/smoke.sh` が通らなければ PR にしない、draft で作りマージはしない、案件名・顧客名・コード片を本文に書かない。マージされた改善は各案件ディストリで `ws self update` すれば届く。
+PR の安全策 (件数の上限は設けず、見つかった改善はその日のうちに全て PR にする): 同趣旨の未マージ PR があれば作らない、`allow_paths` の中だけ変更し `deny_paths` は触らない、`tests/smoke.sh` が通らなければ PR にしない、draft で作りマージはしない、案件名・顧客名・コード片を本文に書かない。マージされた改善は各案件ディストリで `ws self update` すれば届く。
 
 成長計画は案件をまたいで残るため一般化して書く(案件固有の情報は含めない)。テーマは最大 3 つで、根拠の回数を日々更新し、改善したら履歴へ移す。当日の観察と PR の一覧は案件 vault の `kaizen/<date>.md` に残り、Obsidian から読める。
 
