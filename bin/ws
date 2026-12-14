@@ -999,11 +999,7 @@ cmd_kaizen() { local sub="${1:-}"; shift || true
         echo; echo "## 既存の未マージ kaizen PR"
         local fr; fr=$(pget '.github.framework_repo'); [ -n "$fr" ] && command -v gh >/dev/null && gh_as personal pr list -R "$fr" --label kaizen --state open --json number,title,url -q '.[] | "- #\(.number) \(.title) \(.url)"' 2>/dev/null || true
       } > "$out"; echo "$out" ;;
-    budget) # 今日あと何本 PR を作ってよいか
-      local fr max n; fr=$(pget '.github.framework_repo'); max=$(pget '.kaizen.max_prs_per_day'); max=${max:-2}
-      n=$(gh_as personal pr list -R "$fr" --label kaizen --state all --search "created:>=$(today)" --json number -q 'length' 2>/dev/null || echo 0)
-      echo $(( max - n > 0 ? max - n : 0 )) ;;
-    *) die "usage: ws kaizen {collect [--date D]|budget}" ;;
+    *) die "usage: ws kaizen collect [--date D]" ;;
   esac; }
 
 # =====================================================================
@@ -1281,7 +1277,7 @@ ws — wsdeck (1案件 = 1 WSL ディストリ)
             ws restore <kind> [--snapshot ID] [--target DIR] [--apply] [--include PATH]
  引き継ぎ   ws handoff status | push [--keep-panes] | pull [--takeover] [--no-panes] | gc [--older-than D] [--abandon HID]
             ws case join <name>   (別端末で進行中の案件に参加。初回のみ)
- 定例       ws eod [--no-llm] [--handoff] | ws digest [DATE] | ws kaizen collect|budget | ws sync
+ 定例       ws eod [--no-llm] [--handoff] | ws digest [DATE] | ws kaizen collect | ws sync
  開発環境   ws toolchain status|install|update|which <dir>|doctor|frameworks | ws docker setup|status|rootful|rootless|volume-restore <vol>
  アカウント ws accounts [status|sync] | ws gh <personal|case|auto> <gh args...>
  本体       ws self status|update|test

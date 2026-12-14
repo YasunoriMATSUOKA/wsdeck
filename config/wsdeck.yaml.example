@@ -45,6 +45,5 @@ secrets:
 obsidian:
   windows_vault_root: "C:\\Users\\you\\Obsidian"   # Windows 側 clone の置き場所
 kaizen:
-  max_prs_per_day: 2
   allow_paths: [skills/, templates/, hq/, bin/, case-template/, private/, docs/]
   deny_paths: [private/wsdeck.yaml, .github/]
