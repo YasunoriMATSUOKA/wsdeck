@@ -1238,6 +1238,27 @@ cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=c
 agmsg_join() { # agmsg_join <name> <type: claude-code|codex> <project dir>
   local sc="$AGMSG_DIR/scripts"; [ -x "$sc/join.sh" ] || return 0
   "$sc/join.sh" "$AGMSG_TEAM" "$1" "$2" "$3" >/dev/null 2>&1 || warn "agmsg のチーム $AGMSG_TEAM に $1 を登録できません (agmsg doctor で確認)"; }
+# 再起動 (WSL 再起動・herdr のセッション復元) で Claude Code が --resume されるとメッセージ用ソケットが作り直され、
+# agmsg に登録された送り先が古いまま残って agmsgd から届かなくなる (2026-12 実機)。agmsgd は
+# ~/.claude/sessions/<pid>.json から今のソケットを探し直すが、Claude Code 2.1.334 以降は procStart の形式が
+# 変わって読めず (agmsg 1.9.5 時点)、復旧しない。各セッションで /agmsg actas <name> をやり直すと登録が直る。
+# ws reseat: 届かない (messaging_socket_missing) 席を一覧し、--fix でそのペインに actas を打ち込む。
+# 自分の席 (WS_AGENT) には打ち込まない (自分の入力欄に入るため)。終了したセッション (session_ended) は対象外。
+cmd_reseat() { local fix=0; [ "${1:-}" = --fix ] && fix=1
+  local sc="$AGMSG_DIR/scripts" line seat name n=0 body
+  [ -x "$sc/agmsg" ] || die "agmsg が見つかりません ($sc)"
+  while IFS= read -r line; do
+    seat=$(sed -nE 's#^Claude Code ([^ ]+): last daemon observation: unaddressable \(messaging_socket_missing\)$#\1#p' <<<"$line")
+    [ -n "$seat" ] || continue; name="${seat#*/}"; n=$((n+1))
+    if [ $fix -eq 0 ]; then echo "届かない: $seat"; continue; fi
+    if [ "$name" = "${WS_AGENT:-}" ]; then echo "自分の席: このセッションで /agmsg actas $name を実行してください"; continue; fi
+    body=$(mktemp); echo "/agmsg actas $name" > "$body"
+    if "$sc/poke.sh" "${seat%%/*}" "$name" --retries 5 --retry-delay 2 --backoff exponential --body-file "$body" >/dev/null 2>&1
+    then echo "actas を送信: $seat"; else warn "送れません: $seat (ペインが無い・入力中。そのペインで /agmsg actas $name)"; fi
+    rm -f -- "$body"
+  done < <("$sc/agmsg" daemon status --all 2>/dev/null)
+  [ $n -eq 0 ] && echo "届かない席はありません"
+  [ $fix -eq 0 ] && [ $n -gt 0 ] && echo "直すには: ws reseat --fix"; return 0; }
 cmd_hq() { mkdir -p "$WS_ROOT/hq"; agmsg_join hq claude-code "$WS_ROOT/hq"
   ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
 
@@ -1249,6 +1270,7 @@ ws — wsdeck (1案件 = 1 WSL ディストリ)
             ws promote <id> <alias#N> | ws mention <id> <name..|-name>
             ws add <id> <alias>[@lane] [--detach] | ws rm <id> <alias>[@lane]
             ws pane <id> <alias>[@lane] [--agent claude|codex] [--prompt T] | ws hq
+            ws reseat [--fix]   (再起動後に agmsg が届かない席を一覧 / --fix で actas をやり直させる)
             ws ls [--all] | ws path <id> [spec] | ws open <id> [vault|code] | ws log [id] <msg>
             ws close <id> | ws delete <id> [--force] | ws gc [--rm-orphans]
  env        ws env sync | serve [start|stop] | edit <alias>/<name> | import <alias>/<name> <file> | rm <alias>/<name> | status
@@ -1279,7 +1301,7 @@ main() {
   case "$c" in
     case) cmd_case "$@";; mirror) cmd_mirror "$@";; mirror-rm) cmd_mirror_rm "$@";;
     new) cmd_new "$@";; q) cmd_q "$@";; promote) cmd_promote "$@";; mention) cmd_mention "$@";;
-    add) cmd_add "$@";; rm) cmd_rm "$@";; pane) cmd_pane "$@";; hq) cmd_hq;;
+    add) cmd_add "$@";; rm) cmd_rm "$@";; pane) cmd_pane "$@";; hq) cmd_hq;; reseat) cmd_reseat "$@";;
     ls) cmd_ls "$@";; path) cmd_path "$@";; open) cmd_open "$@";; log) cmd_log "$@";;
     close) cmd_close "$@";; delete) cmd_delete "$@";; gc) cmd_gc "$@";;
     env) cmd_env "$@";; run) cmd_run "$@";; secrets) cmd_secrets "$@";;

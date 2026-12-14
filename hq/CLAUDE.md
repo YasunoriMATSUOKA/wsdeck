@@ -24,6 +24,7 @@
 
 ## 状態報告
 「状況は?」→ `herdr agent list` + `ws ls` をタスク1行ずつ。blocked を先頭に。
+- 再起動 (WSL 再起動・herdr の復元) のあとは `ws reseat` で agmsg が届かない席を確かめ、あれば `ws reseat --fix` (自分の席は `/agmsg actas hq`)。
 
 ## 端末間の引き継ぎ
 - この案件は同時に1台の端末でだけ作業する (vault の .handoff/lock.json)。別端末が作業中・引き継ぎ待ちだと `ws new/q/add/pane/close/backup` が止まる。

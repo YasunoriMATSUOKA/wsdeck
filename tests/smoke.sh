@@ -4,7 +4,7 @@
 #   WSDECK_TEST_BACKEND=op tests/smoke.sh   同じ流れを 1Password バックエンド (偽 op) で
 set -euo pipefail
 BACKEND="${WSDECK_TEST_BACKEND:-local}"
-unset GH_TOKEN GITHUB_TOKEN
+unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH   # 実環境 (ws.sh) の保存先を持ち込まない
 FW="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf -- "${T:?}"' EXIT
 export HOME="$T/home" WS_ROOT="$T/home/work" WSDECK_HOME="$FW" WSDECK_CONFIG="$T/wsdeck.yaml"
@@ -357,6 +357,13 @@ chk "pane: 起動前にエージェントをチーム work に登録 (claude-cod
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
 chk "hq ペイン起動" ws hq
 chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
+# ws reseat: agmsgd が届けられない席 (messaging_socket_missing) にだけ actas を打ち込む。自分の席と終了した席は除く
+printf '#!/usr/bin/env bash\ncat <<X\nagmsgd is running (gen 1, version v1.9.5)\nClaude Code work/hq: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-a: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-b: last daemon observation: unaddressable (session_ended)\nClaude Code work/w-c: last daemon observation: addressable\nX\n' > "$AG/agmsg"
+printf '#!/usr/bin/env bash\nf=; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && f=$2; shift; done; echo "$(cat "$f")" >> "$FAKE/agmsg-poke.log"\n' > "$AG/poke.sh"; chmod +x "$AG"/agmsg "$AG"/poke.sh
+chk "reseat: 届かない席を一覧" bash -c "WS_AGENT=hq '$FW/bin/ws' reseat | grep -qx '届かない: work/w-a'"
+WS_AGENT=hq ws reseat --fix >/dev/null
+chk "reseat --fix: 届かない席に actas" grep -qx "/agmsg actas w-a" "$FAKE/agmsg-poke.log"
+chk "reseat --fix: 自分の席・終了した席には打ち込まない" bash -c "! grep -qE 'actas (hq|w-b|w-c)\$' '$FAKE/agmsg-poke.log'"
 echo hello > "$WS_ROOT/data/ml-pipeline/data/raw/x.csv"
 WS_AGENT=t ws log "$id" "テスト: やり直しが発生" >/dev/null
 chk "digest" bash -c "'$FW/bin/ws' digest | grep -q '$id'"
