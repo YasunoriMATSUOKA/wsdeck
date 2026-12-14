@@ -21,12 +21,16 @@ cp config/wsdeck.yaml.example private/wsdeck.yaml   # 編集して commit
 公開版の更新を取り込む: `git fetch upstream && git merge upstream/main`
 
 ## 改善を公開版へ戻す (人間が判断)
-kaizen PR のうち汎用的なものだけ:
+kaizen PR のうち汎用的なものだけ。作業は**別の worktree** で行う。framework のチェックアウト自体を
+upstream のブランチに切り替えると private/wsdeck.yaml が消え、ws が 1Password の設定を読めなくなる
+(`ws gh personal` が未ログイン扱いになり、push の認証も失敗する)。
 ```bash
-git switch -c up/<topic> upstream/main
+git worktree add /tmp/wsdeck-up -b up/<topic> upstream/main
+cd /tmp/wsdeck-up
 git cherry-pick <commit>...            # private/ を含むコミットは除外
 git diff upstream/main --stat | grep private/ && echo "private/ が混入" && exit 1
-git push https://github.com/<you>/wsdeck.git HEAD && gh pr create -R <you>/wsdeck
+git push https://github.com/<you>/wsdeck.git HEAD && ws gh personal pr create -R <you>/wsdeck
+cd - && git worktree remove /tmp/wsdeck-up
 ```
 
 ## テンプレート
