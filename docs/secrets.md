@@ -104,6 +104,7 @@ env:
 ws secrets status      # op.exe・interop・キャッシュ・各参照が読めるか
 ws secrets unlock      # 1 回の承認で当日分を RAM キャッシュへ
 ws secrets lock        # キャッシュ消去 + fifo の配り手を停止
+ws secrets refresh     # キャッシュだけ消去。1Password の値を更新した直後に (古い値が cache_ttl の間残るため)
 ws secrets audit       # ローカルの生の秘密・例外の点検 (NG で非 0)
 ws secrets init        # 案件の vault と restic / age-key を作る (case init が実行)
 ws secrets migrate     # local → op 移行後に、ローカルの生の値を消す

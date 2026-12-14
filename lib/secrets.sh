@@ -261,6 +261,8 @@ cmd_secrets() { local sub="${1:-status}"; shift || true
       local u a r bad=0; while read -r u a r; do [ "$a" = - ] && a=""; secret_read "$r" "$a" >/dev/null && echo "  ok   $u" || { echo "  NG   $u  $r"; bad=1; }; done < <(secrets_refs)
       return $bad;;
     lock) secrets_lock; fifo_stop_all;;
+    refresh) # 1Password の値を人が更新した直後に使う。キャッシュ (cache_ttl 秒) だけ消し、fifo の配り手は止めない
+      secrets_lock;;
     audit) secrets_audit "${1:-}";;
     init) is_op || die "secrets.backend が op ではありません"; secrets_case_init;;
     migrate) # local → op への移行補助: ローカルの生の値を消す (1Password 側へ登録済みであることを確認してから)
@@ -270,7 +272,7 @@ cmd_secrets() { local sub="${1:-status}"; shift || true
       local l; for l in $(jq -r '.personal, .case' "$ACCOUNTS" 2>/dev/null | sort -u); do gh auth logout --hostname "$(gh_host)" --user "$l" >/dev/null 2>&1 || true; done
       rm -f -- "$HOME/.git-credentials" "${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}" "$SECRETS/_backup.env.enc" "$HO_DIR/backup.env.enc"
       secrets_audit;;
-    *) die "usage: ws secrets {status|unlock|lock|audit [--brief]|init|migrate}";;
+    *) die "usage: ws secrets {status|unlock|lock|refresh|audit [--brief]|init|migrate}";;
   esac; }
 
 # ---------- SSH (1Password SSH エージェント経由。秘密鍵はローカルに置かない) ----------
