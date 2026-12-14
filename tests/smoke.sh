@@ -40,6 +40,7 @@ echo "herdr $*" >> "$FAKE/herdr.log"
 case "$1 $2" in
   "workspace create") echo '{"workspace_id":"w1","pane_id":"w1:p1"}';;
   "workspace list")   echo '{"workspaces":[{"workspace_id":"w1"}]}';;
+  "pane list")        [ -f "$FAKE/herdr-live" ] && sed 's/.*/{"pane_id":"&"}/' "$FAKE/herdr-live" || echo '{}';;
   "pane split")       n=$(( $(grep -c 'pane split' "$FAKE/herdr.log") + 1 )); echo "{\"pane_id\":\"w1:p$n\"}";;
   *) echo '{}';;
 esac
@@ -355,6 +356,12 @@ printf '#!/usr/bin/env bash\necho "$1 $2 $3 $4 storage=${AGMSG_STORAGE_PATH:-}" 
 chk "herdr ペイン起動" ws pane "$id" labs-api
 chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
+# 閉じたペインの行が .herdr に残っていても、生きているペインから分割する (pane_not_found にならない)
+echo "w1:p9 gone" >> "$WS_ROOT/tasks/$id/.herdr"; echo w1:p1 > "$FAKE/herdr-live"
+chk "pane: 閉じたペインが記録に残っていても起動できる" ws pane "$id" labs-api@x
+chk "pane: 生きているペインから分割" bash -c "grep 'pane split' '$FAKE/herdr.log' | tail -1 | grep -q 'split w1:p1 '"
+chk "pane: 閉じたペインの行を記録から消す" bash -c "! grep -q '^w1:p9' '$WS_ROOT/tasks/$id/.herdr'"
+rm -f "$FAKE/herdr-live"
 chk "hq ペイン起動" ws hq
 chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
 # ws reseat: agmsgd が届けられない席 (messaging_socket_missing) にだけ actas を打ち込む。自分の席と終了した席は除く
