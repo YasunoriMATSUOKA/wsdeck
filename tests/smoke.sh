@@ -246,7 +246,7 @@ chk "owner 対応表: acme→case" test "$(jq -r '.owners.acme' "$WS_ROOT/state/
 chk "owner 対応表: me→personal" test "$(jq -r '.owners.me' "$WS_ROOT/state/accounts.json")" = personal
 chk "credential: acme/api → 案件アカウント" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | '$FW/bin/ws-git-credential' get | grep -qx 'username=acme-me'"
 chk "credential: me/worklog → 個人アカウント" bash -c "printf 'protocol=https\nhost=%s\npath=me/worklog.git\n\n' '$FAKE/gh' | '$FW/bin/ws-git-credential' get | grep -qx 'password=$TOK_P'"
-chk "credential: 未知の owner には何も返さない" bash -c "test -z \"\$(printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | '$FW/bin/ws-git-credential' get 2>/dev/null)\""
+chk "credential: 未知の owner には認証情報を返さない (quit=1 だけ)" bash -c "test \"\$(printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | '$FW/bin/ws-git-credential' get 2>/dev/null)\" = quit=1"
 chk "ミラーの作者 = 案件 email" test "$(git -C "$WS_ROOT/mirrors/acme/api.git" config user.email)" = me@acme.example
 chk "vault の作者 = 個人 email" test "$(git -C "$WS_ROOT/case" config user.email)" = me@personal.example
 if ws gh auto pr list -R evil/x >/dev/null 2>&1; then ng "ws gh auto は未知 owner を拒否"; else ok "ws gh auto は未知 owner を拒否"; fi
@@ -310,6 +310,8 @@ mkdir -p "$T/noyq"; for f in /usr/bin/* /bin/*; do n=$(basename "$f"); [ "$n" = 
   [ -e "$T/noyq/$n" ] || [ -L "$T/noyq/$n" ] || ln -s "$f" "$T/noyq/$n" 2>/dev/null || true; done
 nopath="$FW/bin:$T/bin:$T/noyq"
 chk "credential helper: mise を有効にしていない PATH でも動く" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | PATH='$nopath' '$FW/bin/ws-git-credential' get | grep -qx 'password=$TOK_C'"
+chk "credential helper: 未知 owner はプロンプトを出させずに止める (quit=1)" bash -c "printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | ws-git-credential get 2>/dev/null | grep -qx 'quit=1'"
+chk "credential helper: トークンを取れなければ止める (quit=1)" bash -c "printf 'protocol=https\nhost=%s\npath=acme/api.git\n\n' '$FAKE/gh' | PATH='$T/noyq:$T/bin' WS_ROOT='$WS_ROOT' '$FW/bin/ws-git-credential' get 2>/dev/null | grep -qx 'quit=1'"
 chk "credential helper: 未知 owner には返さない" bash -c "! printf 'protocol=https\nhost=%s\npath=evil/x.git\n\n' '$FAKE/gh' | ws-git-credential get 2>/dev/null | grep -q password"
 if [ "$BACKEND" = op ]; then
   chk "gh の保存トークンを一度も使っていない" test ! -e "$FAKE/gh-noauth.log"
