@@ -358,6 +358,7 @@ AG="$HOME/.agents/skills/agmsg/scripts"; mkdir -p "$AG"
 printf '#!/usr/bin/env bash\nf="$FAKE/agmsg-team-$1.json"; [ -f "$f" ] || { echo "Team not found: $1"; exit 1; }; cat "$f"\n' > "$AG/team.sh"
 printf '#!/usr/bin/env bash\necho "messages of $2"\n' > "$AG/history.sh"
 printf '#!/usr/bin/env bash\necho "$1 $2 $3 $4 storage=${AGMSG_STORAGE_PATH:-}" >> "$FAKE/agmsg-join.log"\n' > "$AG/join.sh"; chmod +x "$AG"/*.sh
+mkdir -p "$AG/internal"; printf '#!/usr/bin/env bash\nmkdir -p "$AGMSG_STORAGE_PATH" && : > "$AGMSG_STORAGE_PATH/messages.db"\n' > "$AG/internal/init-db.sh"
 chk "herdr ペイン起動" ws pane "$id" labs-api
 chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
@@ -368,6 +369,7 @@ chk "pane: 生きているペインから分割" bash -c "grep 'pane split' '$FA
 chk "pane: 閉じたペインの行を記録から消す" bash -c "! grep -q '^w1:p9' '$WS_ROOT/tasks/$id/.herdr'"
 rm -f "$FAKE/herdr-live"
 chk "hq ペイン起動" ws hq
+chk "hq: 起動前に agmsg の保存ファイルを用意" test -f "$WS_ROOT/state/agmsg/messages.db"
 chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
 # ws reseat: agmsgd が届けられない席 (messaging_socket_missing) にだけ actas を打ち込む。自分の席と終了した席は除く
 printf '#!/usr/bin/env bash\ncat <<X\nagmsgd is running (gen 1, version v1.9.5)\nClaude Code work/hq: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-a: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-b: last daemon observation: unaddressable (session_ended)\nClaude Code work/w-c: last daemon observation: addressable\nX\n' > "$AG/agmsg"
