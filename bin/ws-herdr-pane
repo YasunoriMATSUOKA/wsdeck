@@ -3,7 +3,7 @@
 #   タスク名の herdr workspace を (無ければ作って) 探し、新しいペインでコマンドを実行する。
 #   agmsg spawn の端末テンプレートとしても使える:
 #     /agmsg spawn claude-code <name> --project <dir> --terminal "ws-herdr-pane <task-id> -- {cmd}"
-#   ペイン ID は "w1:p2" 形式を前提に出力から抽出する (herdr 0.9 系)。
+#   ペイン ID・workspace ID は出力の JSON のキー (pane_id / workspace_id) から取り出す (w1:p2 や wC:p1)。
 set -euo pipefail
 WS_ROOT="${WS_ROOT:-$HOME/work}"
 id="${1:?task id}"; shift
@@ -17,7 +17,8 @@ dir="$WS_ROOT/tasks/$id"; [ "$id" = hq ] && dir="$WS_ROOT/hq"
 mkdir -p "$dir"; cwd="${cwd:-$dir}"
 st="$dir/.herdr"   # 1行目: workspace id, 以降: "<pane id> <label>"
 
-pane_ids() { grep -oE '\bw[0-9]+:p[0-9]+\b' || true; }
+# herdr の ID は w1:p2 のような数字だけでなく wC:p1 のような英字も使う。JSON のキーで取り出す
+pane_ids() { grep -oE '"pane_id":"[^"]+"' | cut -d'"' -f4 || true; }
 
 ws_id=""
 if [ -f "$st" ]; then
@@ -28,14 +29,14 @@ fi
 
 if [ -z "$ws_id" ]; then
   out=$(herdr workspace create --cwd "$dir" --label "$id")
-  ws_id=$(grep -oE '\bw[0-9]+\b' <<<"$out" | head -1)
+  ws_id=$(grep -oE '"workspace_id":"[^"]+"' <<<"$out" | head -1 | cut -d'"' -f4)
   pane=$(pane_ids <<<"$out" | head -1)
   [ -n "$pane" ] || pane="$ws_id:p1"
   echo "$ws_id" > "$st"
   new="$pane"                       # 最初のワーカーはルートペインを使う
 else
   # 閉じたペイン (herdr pane close・終了したエージェント) の行を落とす。残っていると split が pane_not_found で失敗する
-  live=$(herdr pane list 2>/dev/null | grep -oE '"pane_id":"w[0-9]+:p[0-9]+"' | cut -d'"' -f4 || true)
+  live=$(herdr pane list 2>/dev/null | pane_ids)
   if [ -n "$live" ]; then
     { head -1 "$st"; tail -n +2 "$st" | while read -r p l; do if grep -qx "$p" <<<"$live"; then echo "$p${l:+ $l}"; fi; done; } > "$st.tmp" && mv "$st.tmp" "$st"
   fi
