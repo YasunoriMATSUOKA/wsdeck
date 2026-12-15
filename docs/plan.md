@@ -81,7 +81,7 @@ mentions_default:
   review: [tanaka]
 ```
 
-タスクや worktree は alias で指す(`ws new web#12`、`ws add <id> labs-api@b`)。`ws new acme-labs/api#5` のように org/repo でも指定できる。
+タスクや worktree は alias で指す(`ws new web#12 --type feat`、`ws add <id> labs-api@b`)。`ws new acme-labs/api#5` のように org/repo でも指定できる。
 
 ## GitHub アカウントの分離
 
@@ -287,8 +287,8 @@ ws case end
 
 | やりたいこと | hq が実行するコマンド |
 | --- | --- |
-| Issue の作業(複数 org にまたがる) | `ws new web#12 --repos labs-api` → `ws pane web-12 web --prompt "..."` |
-| Issue なしの小作業 | `ws q bump-deps --repos web --title "依存更新"` → `ws pane <id> web` |
+| Issue の作業(複数 org にまたがる) | `ws new web#12 --type feat --repos labs-api` → `ws pane web-12 web --prompt "..."` |
+| Issue なしの小作業 | `ws q bump-deps --type chore --repos web --title "依存更新"` → `ws pane <id> web` |
 | 同じリポで実装とレビューを並行 | `ws pane <id> web` + `ws pane <id> web@review --agent codex` |
 | 調査だけ | `ws add <id> api@ro --detach` |
 | quick が Issue に育った | `ws promote <id> web#30` |

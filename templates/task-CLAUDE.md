@@ -1,6 +1,7 @@
 # タスク {{id}}: {{title}}  (案件 {{case}})
 
-- 種別: {{kind}} / Issue: {{issue}} {{url}}
+- 種別: {{kind}} / type: {{type}} / Issue: {{issue}} {{url}}
+- ブランチ: `{{branch}}` (ws が作成。レーンは `{{branch}}-<lane>`)
 - 直下の各フォルダ (`<alias>` / `<alias>@<lane>`) が git worktree。自分の担当は起動時の cwd のみ。
 - 記録置き場: `_vault/` (= 案件 vault の tasks/{{id}}/。Obsidian で人間も読む。案件終了まで残り、その後も R2 に保管)
 
@@ -17,3 +18,4 @@
 9. 言語ランタイムは mise 管理。グローバルに入れない (`npm i -g` 等は避け、必要ならリポの .mise.toml)。版はリポの設定 > case.yaml の toolchain > wsdeck 既定 の順。
 10. Docker は rootless (`docker` そのままで可)。`--net=host` は使えない。公開ポートは全案件ディストリで共有されるので、他案件と重ならないポートにする。
 11. フレームワーク: Laravel は `composer` / `laravel new` / Sail、Rails は `rails new` / `bin/dev`、Spring Boot は start.spring.io か `spring init` + `./mvnw` / `./gradlew`、Django は `django-admin startproject` (既定は LTS) / Flask は `uv init` + `uv add flask`。Python の依存は uv で管理 (`uv sync`, `uv run`)。プロジェクト同梱の wrapper (mvnw, gradlew, bin/rails) を優先。準備状況は `ws toolchain doctor`。
+12. ブランチ名とコミットメッセージは Conventional Commits に揃える。ブランチは `<type>/<名前>` (type は feat / fix / docs / style / refactor / perf / test / build / ci / chore / revert。名前は小文字・数字・`.` `_` `-`、区切りは `/`)。ws が作ったブランチ以外が要るときは `<type>/{{id}}-<topic>` にする。コミットメッセージは `<type>(<scope>)?: <要約>` (例: `fix(auth): ...`、破壊的変更は `feat!: ...`)。PR タイトルも同じ形式にする (squash マージで main のコミットになるため)。リポの git hook や CI が検査していれば、それに従う。
