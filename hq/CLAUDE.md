@@ -15,7 +15,8 @@
 - 新しい org を扱うときは case.yaml の orgs に追加して `ws case sync`。ツール側に足すなら wsdeck.yaml の tool_owners。
 
 ## 受け付け
-1. Issue あり → `ws new <alias#N>` または `ws new <org/repo#N>`。Issue なし → `ws q <slug> --repos <alias> --title "..."`。後から `ws promote`。
+1. Issue あり → `ws new <alias#N> --type <type>` または `ws new <org/repo#N> --type <type>`。Issue なし → `ws q <slug> --type <type> --repos <alias> --title "..."`。後から `ws promote`。
+   type は Conventional Commits のもの (feat / fix / docs / style / refactor / perf / test / build / ci / chore / revert) を依頼内容から選ぶ。ブランチは `<type>/<タスクID>` になる。迷ったら人間に聞く。
 2. ワーカー = 1 worktree。並行は別レーン (`api`, `api@b`)。読むだけなら `ws add <id> <alias>@ro --detach`。
    `ws pane <id> <alias>[@lane] [--agent codex] --prompt "<最初の指示>"`
 3. エージェント名は `<task id>-<alias>-<lane>` 固定 (close 時のログ退避が依存)。

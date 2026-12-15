@@ -592,17 +592,24 @@ cmd_mirror_rm() {
 # tasks
 # =====================================================================
 render() { local t="$1" id="$2"
-  sed -e "s#{{id}}#$id#g" -e "s#{{title}}#$(meta_get "$id" title | sed 's/[#&]/\\&/g')#g" -e "s#{{kind}}#$(meta_get "$id" kind)#g" \
+  sed -e "s#{{id}}#$id#g" -e "s#{{title}}#$(meta_get "$id" title | sed 's/[#&]/\\&/g')#g" -e "s#{{kind}}#$(meta_get "$id" kind)#g" -e "s#{{type}}#$(meta_get "$id" type)#g" -e "s#{{branch}}#$(task_branch "$id")#g" \
       -e "s#{{issue}}#$(meta_get "$id" issue)#g" -e "s#{{url}}#$(meta_get "$id" url)#g" -e "s#{{date}}#$(today)#g" \
       -e "s#{{root}}#$WS_ROOT#g" -e "s#{{case}}#$(case_name)#g" "$t"; }
 tmpl() { [ -f "$VAULT/templates/$1" ] && echo "$VAULT/templates/$1" || echo "$WSDECK_HOME/templates/$1"; }
 
+# タスクの種別 (Conventional Commits の type)。ブランチ名の先頭 (<type>/<タスクID>) とコミットメッセージに使う
+TASK_TYPES="feat fix docs style refactor perf test build ci chore revert"
+check_type() { [ -n "$1" ] || die "--type が必要です ($TASK_TYPES)"
+  grep -qw -- "$1" <<<"$TASK_TYPES" || die "--type は $TASK_TYPES のどれか: $1"; }
+task_branch() { # task_branch <id> [lane]   type が記録されていれば <type>/<id>[-lane]、古いタスクは <id>[-lane]
+  local t; t=$(meta_get "$1" type); echo "${t:+$t/}$1${2:+-$2}"; }
+
 init_task() {
-  local id="$1" kind="$2" title="$3" issue="$4" url="$5"
+  local id="$1" kind="$2" title="$3" issue="$4" url="$5" type="${6:-}"
   task_exists "$id" && die "task '$id' は既に存在します"
   local v="$VAULT/tasks/$id"; mkdir -p "$v"/{adr,notes,drafts,assets,logs,comments} "$TASKS/$id"
-  jq -n --arg id "$id" --arg k "$kind" --arg t "$title" --arg i "$issue" --arg u "$url" --arg d "$(today)" \
-    '{id:$id, kind:$k, title:$t, issue:$i, url:$u, status:"active", created:$d, closed:"", repos:[], mentions:[]}' > "$v/task.json"
+  jq -n --arg id "$id" --arg k "$kind" --arg ty "$type" --arg t "$title" --arg i "$issue" --arg u "$url" --arg d "$(today)" \
+    '{id:$id, kind:$k, type:$ty, title:$t, issue:$i, url:$u, status:"active", created:$d, closed:"", repos:[], mentions:[]}' > "$v/task.json"
   { echo "---"; echo "id: $id"; echo "kind: $kind"; echo "status: active"; echo "created: $(today)"; [ -n "$url" ] && echo "issue: \"$url\""; echo "---"
     echo; echo "# $title"; echo; echo "## ゴール"; echo; echo "## 背景・メモ"; echo
     echo "## リンク"; echo "- [[tasks/$id/journal|journal]]"; } > "$v/task.md"
@@ -611,8 +618,10 @@ init_task() {
   render "$(tmpl task-CLAUDE.md)" "$id" > "$TASKS/$id/CLAUDE.md"
   info "created task $id"; }
 
-cmd_new() { # ws new <alias#N | org/repo#N | issue-url> [--repos a,b]
-  need gh; local ref="${1:?usage: ws new <alias#N>}"; shift; local extra=""; [ "${1:-}" = --repos ] && extra="$2"
+cmd_new() { # ws new <alias#N | org/repo#N | issue-url> --type <type> [--repos a,b]
+  need gh; local ref="${1:?usage: ws new <alias#N> --type <type>}"; shift; local extra="" type=""
+  while [ $# -gt 0 ]; do case "$1" in --repos) extra="$2"; shift 2;; --type) type="$2"; shift 2;; *) die "unknown: $1";; esac; done
+  check_type "$type"
   local slug num key
   if [[ "$ref" =~ /([^/]+/[^/]+)/issues/([0-9]+) ]]; then slug="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"
   elif [[ "$ref" =~ ^([^#]+)#([0-9]+)$ ]]; then slug="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"
@@ -621,17 +630,18 @@ cmd_new() { # ws new <alias#N | org/repo#N | issue-url> [--repos a,b]
   else key="$slug"; repo_exists "$key" || die "case.yaml に '$key' がありません"; slug=$(repo_slug "$key"); fi
   local js; js=$(gh_as case issue view "$num" -R "$slug" --json title,url)
   local id="${key}-${num}"
-  init_task "$id" issue "$(jq -r .title <<<"$js")" "$slug#$num" "$(jq -r .url <<<"$js")"
+  init_task "$id" issue "$(jq -r .title <<<"$js")" "$slug#$num" "$(jq -r .url <<<"$js")" "$type"
   cmd_add "$id" "$key" >/dev/null
   local r; IFS=, read -ra rs <<<"$extra"; for r in "${rs[@]}"; do [ -n "$r" ] && cmd_add "$id" "$r" >/dev/null; done
   echo "$id"; }
 
-cmd_q() { # ws q <slug> [--repos a,b] [--title t]
-  local slug="${1:?usage: ws q <slug>}"; shift
+cmd_q() { # ws q <slug> --type <type> [--repos a,b] [--title t]
+  local slug="${1:?usage: ws q <slug> --type <type>}"; shift
   [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || die "slug は [a-z0-9-] 31文字以内"
-  local rlist="" title="$slug"
-  while [ $# -gt 0 ]; do case "$1" in --repos) rlist="$2"; shift 2;; --title) title="$2"; shift 2;; *) die "unknown: $1";; esac; done
-  local id; id="q-$(date +%y%m%d)-$slug"; init_task "$id" quick "$title" "" ""
+  local rlist="" title="$slug" type=""
+  while [ $# -gt 0 ]; do case "$1" in --repos) rlist="$2"; shift 2;; --title) title="$2"; shift 2;; --type) type="$2"; shift 2;; *) die "unknown: $1";; esac; done
+  check_type "$type"
+  local id; id="q-$(date +%y%m%d)-$slug"; init_task "$id" quick "$title" "" "" "$type"
   local r; IFS=, read -ra rs <<<"$rlist"; for r in "${rs[@]}"; do [ -n "$r" ] && cmd_add "$id" "$r" >/dev/null; done
   echo "$id"; }
 
@@ -662,7 +672,7 @@ cmd_add() { # ws add <id> <alias>[@lane] [--base REF] [--branch NAME] [--detach]
   while [ $# -gt 0 ]; do case "$1" in --base) base="$2"; shift 2;; --branch) branch="$2"; shift 2;; --detach) detach=1; shift;; *) die "unknown: $1";; esac; done
   local m; m=$(mirror_dir "$repo"); [ -d "$m" ] || cmd_mirror "$repo"
   git -C "$m" fetch -q origin || warn "fetch 失敗 ($repo)"
-  base="${base:-origin/$(default_branch "$repo")}"; branch="${branch:-$id${lane:+-$lane}}"
+  base="${base:-origin/$(default_branch "$repo")}"; branch="${branch:-$(task_branch "$id" "$lane")}"
   local path="$TASKS/$id/$spec"
   [ -e "$path" ] && { info "exists: $path"; echo "$path"; return; }
   if [ $detach -eq 1 ]; then git -C "$m" worktree add --detach "$path" "$base" >&2
@@ -1262,7 +1272,8 @@ usage() { cat <<'EOF'
 ws — wsdeck (1案件 = 1 WSL ディストリ)
  案件       ws case init <name> | join <name> | leave | sync | status | end [--dry-run]   (end = 契約終了に伴う完全削除)
  リポ       ws mirror [alias..] | ws mirror-rm <alias>
- タスク     ws new <alias#N|org/repo#N|url> [--repos a,b] | ws q <slug> [--repos a] [--title t]
+ タスク     ws new <alias#N|org/repo#N|url> --type T [--repos a,b] | ws q <slug> --type T [--repos a] [--title t]
+            (T = feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert。ブランチは <T>/<タスクID>)
             ws promote <id> <alias#N> | ws mention <id> <name..|-name>
             ws add <id> <alias>[@lane] [--detach] | ws rm <id> <alias>[@lane]
             ws pane <id> <alias>[@lane] [--agent claude|codex] [--prompt T] | ws hq

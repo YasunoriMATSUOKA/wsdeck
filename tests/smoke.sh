@@ -266,7 +266,7 @@ chk "all: true: org の全リポが入る" grep -q $'\tlabs/extra\t' "$T/status-
 chk "all: true: アーカイブ済みは入らない" bash -c "! grep -q 'labs/old' '$T/status-all.log'"
 chk "all: true: 列挙したリポは設定 (alias) ごと優先し、二重に入らない" bash -c "grep -q '^  labs-api' '$T/status-all.log' && test \"\$(grep -c 'labs/api' '$T/status-all.log')\" = 1"
 chk "all: true: ミラーは使うまで作らない" test ! -d "$WS_ROOT/mirrors/labs/extra.git"
-id_all=$(ws q allrepos --repos extra 2>/dev/null)
+id_all=$(ws q allrepos --type chore --repos extra 2>/dev/null)
 chk "all: true: ws add で初めてミラーを作る" bash -c "test -d '$WS_ROOT/mirrors/labs/extra.git' && test -e '$WS_ROOT/tasks/$id_all/extra/.git'"
 ws delete "$id_all" --force --yes >/dev/null 2>&1 || true
 sed -i 's/^    all: true$/    all: true\n    exclude: [extra]/' "$WS_ROOT/case/case.yaml"; ws case sync >/dev/null 2>&1
@@ -285,13 +285,17 @@ cp "$T/case.bak" "$WS_ROOT/case/case.yaml"; ws accounts sync >/dev/null; ws case
 
 # ---- tasks ----
 mkdir -p "$WS_ROOT/secrets/api"; echo "SECRET=1" > "$WS_ROOT/secrets/api/.env.enc"
-id=$(ws q smoke --repos api,ml-pipeline 2>/dev/null)
+if ws q notype >/dev/null 2>&1; then ng "q: --type が無ければ止める"; else ok "q: --type が無ければ止める"; fi
+if ws q badtype --type feature >/dev/null 2>&1; then ng "q: 知らない type は止める"; else ok "q: 知らない type は止める"; fi
+id=$(ws q smoke --type feat --repos api,ml-pipeline 2>/dev/null)
+chk "q: ブランチは <type>/<タスクID>" test "$(git -C "$WS_ROOT/tasks/$id/api" branch --show-current)" = "feat/$id"
+chk "q: ワーカー向け CLAUDE.md にブランチ名" grep -q "feat/$id" "$WS_ROOT/tasks/$id/CLAUDE.md"
 chk "quick タスク作成" test -f "$WS_ROOT/case/tasks/$id/task.json"
 chk ".env 配布 (600)" test "$(stat -c %a "$WS_ROOT/tasks/$id/api/.env")" = 600
 chk "データはリンク" test -L "$WS_ROOT/tasks/$id/ml-pipeline/data/raw"
 chk "データは git に出ない" test -z "$(git -C "$WS_ROOT/tasks/$id/ml-pipeline" status --porcelain)"
 chk "レーン追加 (同一リポ並行)" ws add "$id" api@b
-chk "Issue タスク (org/repo#N)" ws new acme/api#7
+chk "Issue タスク (org/repo#N)" ws new acme/api#7 --type fix
 chk "Issue 参照は案件アカウント" grep -q "GH_TOKEN=$TOK_C issue view" "$FAKE/gh-token.log"
 # 素の gh (シム) と git の credential helper も owner でアカウントを選ぶ
 (cd "$WS_ROOT/tasks/$id/api" && "$FW/bin/gh" issue view 3 >/dev/null 2>&1); chk "gh シム: 案件リポでは案件アカウント" bash -c "tail -1 '$FAKE/gh-token.log' | grep -q 'GH_TOKEN=$TOK_C issue view'"
@@ -387,7 +391,7 @@ chk "復元されたデータ" grep -q hello "$WS_ROOT/data/ml-pipeline/data/raw
 (cd "$WS_ROOT/tasks/$id/api" && echo z >> README.md && git commit -qam wip)
 chk "worktree のコミット作者 = 案件" test "$(git -C "$WS_ROOT/tasks/$id/api" log -1 --format=%ae)" = me@acme.example
 if ws close "$id" >/dev/null 2>&1; then ng "未push で close が止まる"; else ok "未push で close が止まる"; fi
-idz=$(ws q agmsg-none 2>/dev/null)
+idz=$(ws q agmsg-none --type chore 2>/dev/null)
 ws close "$idz" > "$T/close0.log" 2>&1 && ok "close (agmsg のチームがまだ無い)" || ng "close (agmsg のチームがまだ無い)"
 chk "close: チームが無くても jq のエラーを出さない" bash -c "! grep -q 'parse error' '$T/close0.log'"
 printf '[{"agent_id":"%s-labs-api","state":"idle"},{"agent_id":"other-x"}]\n' "$id" > "$FAKE/agmsg-team-work.json"
@@ -404,7 +408,7 @@ chk "イベントログ" test -s "$WS_ROOT/state/events.jsonl"
 chk "Home.md 生成" test -f "$WS_ROOT/case/Home.md"
 
 # ---- handoff: 端末 A → 端末 B ----
-HO_ID=$(ws q handoff-demo --repos api,ml-pipeline 2>/dev/null)
+HO_ID=$(ws q handoff-demo --type chore --repos api,ml-pipeline 2>/dev/null)
 wtA="$WS_ROOT/tasks/$HO_ID/api"
 (cd "$wtA" && echo committed >> README.md && git commit -qam "local commit" && echo uncommitted >> README.md && echo new > newfile.txt)
 echo data-a > "$WS_ROOT/data/ml-pipeline/data/raw/a.csv"
@@ -416,7 +420,7 @@ chk "ロックは released" test "$(jq -r .status "$WS_ROOT/case/.handoff/lock.j
 chk "pending に記録" test -f "$WS_ROOT/case/.handoff/pending/$HID.json"
 chk "A の作業ツリーは片付け済み" test ! -e "$wtA"
 chk "案件リポに WIP を push していない" bash -c "! git -C '$FAKE/gh/acme/api.git' branch -a | grep -q handoff-demo"
-if ws q blocked >/dev/null 2>&1; then ng "引き継ぎ待ちの間は新規作業を止める"; else ok "引き継ぎ待ちの間は新規作業を止める"; fi
+if ws q blocked --type chore >/dev/null 2>&1; then ng "引き継ぎ待ちの間は新規作業を止める"; else ok "引き継ぎ待ちの間は新規作業を止める"; fi
 HOME_A=$HOME; ROOT_A=$WS_ROOT; KEY_A=$SOPS_AGE_KEY_FILE
 dev_a() { export HOME=$HOME_A WS_ROOT=$ROOT_A WSDECK_DEVICE=dev-a SOPS_AGE_KEY_FILE=$KEY_A XDG_RUNTIME_DIR=$T/run-a; }
 dev_b() { export HOME=$T/homeB WS_ROOT=$T/homeB/work WSDECK_DEVICE=dev-b SOPS_AGE_KEY_FILE=$T/keysB.txt XDG_RUNTIME_DIR=$T/run-b; }
