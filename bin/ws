@@ -1243,6 +1243,7 @@ cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=c
 # join.sh は登録済みの名前なら登録を足すだけなので、毎回呼んでよい (handoff 後の再起動も同じ)。
 agmsg_join() { # agmsg_join <name> <type: claude-code|codex> <project dir>
   local sc="$AGMSG_DIR/scripts"; [ -x "$sc/join.sh" ] || return 0
+  agmsg_store_init
   "$sc/join.sh" "$AGMSG_TEAM" "$1" "$2" "$3" >/dev/null 2>&1 || warn "agmsg のチーム $AGMSG_TEAM に $1 を登録できません (agmsg doctor で確認)"; }
 # 再起動 (WSL 再起動・herdr のセッション復元) で Claude Code が --resume されるとメッセージ用ソケットが作り直され、
 # agmsg に登録された送り先が古いまま残って agmsgd から届かなくなる (2026-12 実機)。agmsgd は
@@ -1250,6 +1251,12 @@ agmsg_join() { # agmsg_join <name> <type: claude-code|codex> <project dir>
 # 変わって読めず (agmsg 1.9.5 時点)、復旧しない。各セッションで /agmsg actas <name> をやり直すと登録が直る。
 # ws reseat: 届かない (messaging_socket_missing) 席を一覧し、--fix でそのペインに actas を打ち込む。
 # 自分の席 (WS_AGENT) には打ち込まない (自分の入力欄に入るため)。終了したセッション (session_ended) は対象外。
+# agmsg の保存ファイル (messages.db) は最初のメッセージを送るまで作られない。無いうちは agmsgd が席を
+# blocked (message_store_unreadable: ENOENT) と見なし、/agmsg actas も途中で失敗を表示する (案件の初回 ws hq で実機)。
+# agmsg 自身の初期化スクリプト (install 時の bootstrap。冪等・並行実行可) で、起動前に用意しておく。
+agmsg_store_init() {
+  local init="$AGMSG_DIR/scripts/internal/init-db.sh"; [ -f "$init" ] || return 0
+  AGMSG_STORAGE_PATH="$AGMSG_STORAGE_PATH" bash "$init" >/dev/null 2>&1 || warn "agmsg の保存先を初期化できません ($AGMSG_STORAGE_PATH。agmsg doctor で確認)"; }
 cmd_reseat() { local fix=0; [ "${1:-}" = --fix ] && fix=1
   local sc="$AGMSG_DIR/scripts" line seat name n=0 body
   [ -x "$sc/agmsg" ] || die "agmsg が見つかりません ($sc)"
