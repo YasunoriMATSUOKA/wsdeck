@@ -981,7 +981,7 @@ cmd_eod() { # ws eod [--no-llm] [--date D]   一日の終わりの定例 (機械
   info "1/5 mirror fetch"; cmd_mirror >/dev/null 2>&1 || warn "mirror fetch 失敗"
   info "2/5 data scan";    cmd_data scan > "$out/data-scan.txt" 2>/dev/null || true
   info "3/5 digest";       cmd_digest "$d" > "$out/digest.md"
-  info "4/5 kaizen 素材";  cmd_kaizen collect --date "$d" > /dev/null
+  info "4/5 kaizen 素材";  cmd_kaizen collect --date "$d" > /dev/null || warn "kaizen 素材の収集に失敗 (backup は続行)"
   info "5/5 backup";       if cmd_backup all --tag daily; then echo ok > "$out/backup.txt"; else echo failed > "$out/backup.txt"; warn "backup 失敗"; fi
   secrets_audit --brief > "$out/secrets-audit.txt" 2>&1 || warn "secrets audit に NG があります ($out/secrets-audit.txt)"
   cmd_sync || true
@@ -998,12 +998,12 @@ cmd_kaizen() { local sub="${1:-}"; shift || true
         echo "## ws コマンドの失敗 (直近)"; [ -f "$EVENTS" ] && jq -r --arg d "$d" 'select(.ts|startswith($d)) | select(.rc!=0) | "- \(.ts) ws \(.cmd) rc=\(.rc) \(.err // "")"' "$EVENTS" | tail -50 || true
         echo; echo "## ws コマンドの使用回数"; [ -f "$EVENTS" ] && jq -r --arg d "$d" 'select(.ts|startswith($d)) | .cmd' "$EVENTS" | sort | uniq -c | sort -rn || true
         echo; echo "## journal (全タスク, $d)"; local f id
-        for f in "$VAULT"/tasks/*/journal.md; do id=$(basename "$(dirname "$f")")
+        for f in "$VAULT"/tasks/*/journal.md; do [ -f "$f" ] || continue; id=$(basename "$(dirname "$f")")
           awk -v d="## $d" -v id="$id" '$0==d{on=1;next} /^## /{on=0} on && NF {print "- ["id"] " substr($0,3)}' "$f"; done
         echo; echo "## 人間の介入・やり直しの兆候 (journal 中のキーワード)"
         grep -rhE "やり直|差し戻|修正依頼|手戻|blocked|ブロック|わからな|迷っ|確認待ち|再実行|失敗" "$VAULT"/tasks/*/journal.md 2>/dev/null | grep "" | tail -40 || true
         echo; echo "## 今日 close されたタスクのリードタイム"
-        for f in "$VAULT"/tasks/*/task.json; do jq -r --arg d "$d" 'select(.closed==$d) | "- \(.id): \(.created) → \(.closed)"' "$f"; done
+        for f in "$VAULT"/tasks/*/task.json; do [ -f "$f" ] || continue; jq -r --arg d "$d" 'select(.closed==$d) | "- \(.id): \(.created) → \(.closed)"' "$f"; done
         echo; echo "## agmsg (今日のメッセージ数)"
         [ -x "$AGMSG_DIR/scripts/history.sh" ] && "$AGMSG_DIR/scripts/history.sh" "$AGMSG_TEAM" "" 500 2>/dev/null | grep -c "$d" || echo "(n/a)"
         echo; echo "## 既存の未マージ kaizen PR"
