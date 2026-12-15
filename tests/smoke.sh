@@ -406,7 +406,9 @@ chk "記録は残る" test -f "$WS_ROOT/case/tasks/$id/journal.md"
 chk "作業ツリーは消える" test ! -e "$WS_ROOT/tasks/$id"
 
 # ---- eod / kaizen ----
+printf '\n## 2000-01-01\n\n- 09:00 [human] 古い日の差し戻し-oldday\n' >> "$WS_ROOT/case/tasks/$id/journal.md"
 chk "eod --no-llm" ws eod --no-llm
+chk "kaizen evidence: 介入の兆候は対象日だけ (過去の日の差し戻しを拾わない)" bash -c "! grep -q 'oldday' '$WS_ROOT/state/eod/$(date +%F)/kaizen-evidence.md'"
 chk "kaizen evidence" bash -c "grep -q 'やり直し' '$WS_ROOT/state/eod/$(date +%F)/kaizen-evidence.md'"
 chk "イベントログ" test -s "$WS_ROOT/state/events.jsonl"
 chk "Home.md 生成" test -f "$WS_ROOT/case/Home.md"

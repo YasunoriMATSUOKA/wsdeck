@@ -1000,8 +1000,10 @@ cmd_kaizen() { local sub="${1:-}"; shift || true
         echo; echo "## journal (全タスク, $d)"; local f id
         for f in "$VAULT"/tasks/*/journal.md; do id=$(basename "$(dirname "$f")")
           awk -v d="## $d" -v id="$id" '$0==d{on=1;next} /^## /{on=0} on && NF {print "- ["id"] " substr($0,3)}' "$f"; done
-        echo; echo "## 人間の介入・やり直しの兆候 (journal 中のキーワード)"
-        grep -rhE "やり直|差し戻|修正依頼|手戻|blocked|ブロック|わからな|迷っ|確認待ち|再実行|失敗" "$VAULT"/tasks/*/journal.md 2>/dev/null | grep "" | tail -40 || true
+        echo; echo "## 人間の介入・やり直しの兆候 (journal 中のキーワード, $d)"   # 対象日の見出しの下だけ (全日分を拾うと過去の兆候が毎日出る)
+        for f in "$VAULT"/tasks/*/journal.md; do id=$(basename "$(dirname "$f")")
+          awk -v d="## $d" -v id="$id" '$0==d{on=1;next} /^## /{on=0} on && NF {print "- ["id"] " substr($0,3)}' "$f"; done 2>/dev/null \
+          | grep -E "やり直|差し戻|修正依頼|手戻|blocked|ブロック|わからな|迷っ|確認待ち|再実行|失敗|つまずき|timeout|時間切れ" | tail -40 || true
         echo; echo "## 今日 close されたタスクのリードタイム"
         for f in "$VAULT"/tasks/*/task.json; do jq -r --arg d "$d" 'select(.closed==$d) | "- \(.id): \(.created) → \(.closed)"' "$f"; done
         echo; echo "## agmsg (今日のメッセージ数)"
