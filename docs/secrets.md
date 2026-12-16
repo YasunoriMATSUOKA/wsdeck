@@ -17,6 +17,20 @@
 
 案件の vault (`wsdeck-case-<name>`) は、案件終了時 (`ws case end`) に vault ごと削除され、削除報告書に記録されます。vault を作る権限が無いアカウントでは、既存の vault を `secrets.op_vault` に指定し `op_vault_shared: true` にしてください。その場合はタグ `case=<name>` の付いた項目だけを削除します。
 
+## 案件アカウントの PAT に持たせる権限
+hq とワーカーが案件 org で行う操作に合わせて付けます。足りないと、その操作だけ人間の手作業待ちになります。
+
+| 権限 (fine-grained PAT のリポジトリ権限) | 使う場面 |
+|---|---|
+| Contents: Read and write | clone / push / タグの作成 |
+| Pull requests: Read and write | PR の作成・コメント・マージ |
+| Issues: Read and write | Issue の起票・進捗コメント |
+| Actions: Read and write | 失敗したジョブの Re-run、`workflow_dispatch` の手動実行。Read だけだと、不安定なテストの再実行やリリースのやり直しを hq ができない |
+| Workflows: Read and write | `.github/workflows/` を変更する PR を push するとき |
+
+- `gh pr create` が GraphQL の `createPullRequest` で拒否されることがあります。そのときは REST API で作れます: `gh api repos/<org>/<repo>/pulls -f title=... -f head=... -f base=... -f body=...`。
+- 組織のパッケージ (ghcr) の一覧を読むには、別に `read:packages` 相当の権限が要ります。
+
 ## .env: 1Password に寄せる / 例外として生の値を置く
 
 `case.yaml` の `repos.<alias>.env[]` は、置き場所 (`from`) と配り方 (`deliver`) の 2 軸で書きます。
