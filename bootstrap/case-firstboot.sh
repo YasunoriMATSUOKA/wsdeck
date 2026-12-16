@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 案件ディストリの初回起動 (wsdeck.ps1 case-new / case-join / case-restore から呼ばれる)
+# 案件の初回セットアップ。WSL: 案件ディストリの初回起動 (wsdeck.ps1 case-new / case-join / case-restore から)。
+#   Linux / macOS: 案件フォルダ (wsdeck-host new / join / restore から。WS_ROOT=~/cases/<name>、WSDECK_FW_DIR=~/.wsdeck/framework)
 #   case-firstboot.sh new <name> | join <name> (進行中の案件に別端末で参加) | restore <name> (端末を失った案件の復旧)
 #
 # 秘密情報の置き場所 (WSDECK_SECRETS_BACKEND か、起動時の質問で選ぶ):
@@ -9,7 +10,11 @@ set -euo pipefail
 mode="${1:?new|join|restore}"; name="${2:?name}"
 PUB="$HOME/.wsdeck-public"
 export PATH="$HOME/.local/bin:$PATH"; eval "$(~/.local/bin/mise activate bash)" 2>/dev/null || true
-export BROWSER=/mnt/c/Windows/explorer.exe
+# shellcheck source=../lib/platform.sh
+. "$PUB/lib/platform.sh"            # WS_OS、macOS の GNU コマンド
+export BROWSER="$PUB/bin/ws-browser"
+WS_ROOT="${WS_ROOT:-$HOME/work}"; export WS_ROOT
+FWD="${WSDECK_FW_DIR:-$WS_ROOT/framework}"   # framework の clone 先 (Linux / macOS は全案件で共有し、案件フォルダからリンク)
 host="${WSDECK_GH_HOST:-github.com}"
 backend="${WSDECK_SECRETS_BACKEND:-}"
 if [ -z "$backend" ]; then
@@ -20,15 +25,23 @@ cl=""
 
 echo "== 1. GitHub の認証 (backend: $backend) =="
 if [ "$backend" = op ]; then
+  case "$WS_OS" in
+    wsl) echo "-- 1Password の準備 (Windows 側、初回のみ):"
+         echo "   1) winget install AgileBits.1Password.CLI"
+         echo "   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、Windows Hello を有効に";;
+    mac) echo "-- 1Password の準備 (初回のみ):"
+         echo "   1) brew install --cask 1password 1password-cli (bootstrap/host-setup.sh が入れます)"
+         echo "   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、Touch ID を有効に";;
+    *)   echo "-- 1Password の準備 (初回のみ):"
+         echo "   1) 1Password のデスクトップアプリと CLI (bootstrap/host-setup.sh が apt で入れます)"
+         echo "   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、システム認証を有効に";;
+  esac
   cat <<'EOF'
--- 1Password の準備 (Windows 側、初回のみ):
-   1) winget install AgileBits.1Password.CLI
-   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、Windows Hello を有効に
    3) 個人アカウントの PAT (fine-grained 推奨。案件 vault を作るので Administration: write) を
       項目 github-personal (フィールド token) として登録。delete_repo 付きの別 PAT を github-personal-admin に置くと
       案件終了の削除にだけそれを使う (普段のトークンに削除権限を持たせない)
 EOF
-  "$PUB/bin/ws-op" --which >/dev/null || { echo "1Password CLI (op.exe) が見つかりません。上の 1) の後に再実行してください"; exit 1; }
+  "$PUB/bin/ws-op" --which >/dev/null || { echo "1Password CLI が見つかりません。上の 1) の後に再実行してください"; exit 1; }
   # 複数アカウントにサインインしていると --account なしの op は全て失敗する → ここで選び OP_ACCOUNT で渡す (ws-op が WSLENV で転送)
   if [ -z "${OP_ACCOUNT:-}" ]; then
     mapfile -t accts < <("$PUB/bin/ws-op" account list --format json </dev/null 2>/dev/null | jq -r '.[].url')
@@ -44,7 +57,7 @@ EOF
   fi
   pref="${WSDECK_OP_PERSONAL_REF:-op://wsdeck/github-personal/token}"
   read -r -p "個人アカウントの PAT の参照 [$pref]: " a; pref="${a:-$pref}"
-  echo "(Windows 側に 1Password の承認ダイアログが出ます)"
+  echo "(1Password の承認ダイアログが出ます$([ "$WS_OS" = wsl ] && echo ": Windows 側"))"
   WSDECK_BOOT_TOKEN=$("$PUB/bin/ws-op" read --no-newline "$pref") || { echo "1Password から読めません: $pref"; exit 1; }
   export WSDECK_BOOT_TOKEN
   pl=$(GH_TOKEN="$WSDECK_BOOT_TOKEN" gh api user -q .login)
@@ -77,30 +90,31 @@ if [ "$backend" = op ]; then
   git config --global "url.https://$host/.insteadOf" "git@$host:"
   git config --global --add "url.https://$host/.insteadOf" "ssh://git@$host/"
 fi
-mkdir -p ~/work/state
+mkdir -p "$WS_ROOT/state"
 fw="${WSDECK_FRAMEWORK:-$pl/wsdeck-private}"
 read -r -p "framework リポ [$fw]: " a; fw="${a:-$fw}"
 # 最小の対応表 (framework を個人アカウントで clone するため)。case.yaml 作成後に ws accounts sync で完成する
 jq -n --arg h "$host" --arg pl "$pl" --arg cl "$cl" --arg fo "${fw%%/*}" \
-  '{host:$h, personal:$pl, case:$cl, owners:{($pl):"personal", ($fo):"personal"}}' > ~/work/state/accounts.json
+  '{host:$h, personal:$pl, case:$cl, owners:{($pl):"personal", ($fo):"personal"}}' > "$WS_ROOT/state/accounts.json"
 
 echo "== 2. framework ($fw) =="
-mkdir -p ~/work
-if [ ! -d ~/work/framework/.git ]; then
+mkdir -p "$WS_ROOT" "$(dirname "$FWD")"
+if [ ! -d "$FWD/.git" ]; then
   if [ "$backend" = op ]; then   # ws がまだ無いので、1Password から読んだトークンをこの clone にだけ渡す (環境変数のみ)
     # shellcheck disable=SC2016
     git -c credential.helper= -c credential.helper='!f(){ [ "$1" = get ] && printf "username=x-access-token\npassword=%s\n" "$WSDECK_BOOT_TOKEN"; }; f' \
-      clone -q "https://$host/$fw.git" ~/work/framework
-  else PATH="$PUB/bin:$PATH" git clone -q "https://$host/$fw.git" ~/work/framework; fi
+      clone -q "https://$host/$fw.git" "$FWD"
+  else PATH="$PUB/bin:$PATH" git clone -q "https://$host/$fw.git" "$FWD"; fi
 fi
 unset WSDECK_BOOT_TOKEN
-git -C ~/work/framework config user.name  "$(yq -r '.identity.name'  ~/work/framework/private/wsdeck.yaml)"
-git -C ~/work/framework config user.email "$(yq -r '.identity.email' ~/work/framework/private/wsdeck.yaml)"
-if [ "$backend" = op ] && [ "$(yq -r '.secrets.backend // "local"' ~/work/framework/private/wsdeck.yaml)" != op ]; then
+[ "$FWD" = "$WS_ROOT/framework" ] || ln -sfn "$FWD" "$WS_ROOT/framework"   # Linux / macOS: 共有の framework を案件フォルダから参照
+git -C "$WS_ROOT/framework" config user.name  "$(yq -r '.identity.name'  "$WS_ROOT/framework"/private/wsdeck.yaml)"
+git -C "$WS_ROOT/framework" config user.email "$(yq -r '.identity.email' "$WS_ROOT/framework"/private/wsdeck.yaml)"
+if [ "$backend" = op ] && [ "$(yq -r '.secrets.backend // "local"' "$WS_ROOT/framework"/private/wsdeck.yaml)" != op ]; then
   echo "注意: private/wsdeck.yaml の secrets.backend が op ではありません。設定して kaizen / 手で push してください"; fi
-~/work/framework/install.sh
+"$WS_ROOT/framework"/install.sh
 # shellcheck disable=SC1090,SC1091
-source ~/work/framework/shell/ws.sh
+source "$WS_ROOT/framework"/shell/ws.sh
 
 echo "== 3. Claude Code / herdr 統合 =="
 command -v claude >/dev/null && { claude --version; echo "初回は claude を起動してログインしてください (Claude Code のログイン情報は CLI の仕様でローカルに保存されます)"; } || echo "Claude Code 未導入 (base に入れてください)"
@@ -108,7 +122,9 @@ herdr integration install claude >/dev/null 2>&1 || true
 command -v codex >/dev/null && herdr integration install codex >/dev/null 2>&1 || true
 agmsg daemon enable >/dev/null 2>&1 || true
 echo "== 3b. 開発環境: mise ツールチェーン確認 / rootless Docker =="
-mise install >/dev/null 2>&1 || echo "mise install に失敗 (ws toolchain install で再試行)"
+# host-setup.sh --minimal の端末 (Raspberry Pi の既定) は ws に要るものだけ (PHP / Ruby のソースビルドを避ける)
+if [ "$(cat ~/.config/wsdeck/toolchain 2>/dev/null)" = minimal ]; then mise install node yq sops npm:pnpm >/dev/null 2>&1 || echo "mise install に失敗"
+else mise install >/dev/null 2>&1 || echo "mise install に失敗 (ws toolchain install で再試行)"; fi
 ws docker setup || echo "rootless docker の設定に失敗 (ws docker setup で再試行)"
 
 paste_master() { # local backend のみ: 復旧用マスター age 秘密鍵を一時的に置く
@@ -147,12 +163,12 @@ elif [ "$mode" = new ]; then
   while :; do read -r -p "案件でのコミット email: " cemail
     [[ "$cemail" =~ ^[^[:space:]@()]+@[^[:space:]@()]+\.[^[:space:]@()]+$ ]] && break
     echo "   email の形式ではありません (空白・括弧を含めず、アドレスだけを入力): $cemail"; done
-  yq -i ".github_account.login = \"$cl\" | .github_account.name = \"$cname\" | .github_account.email = \"$cemail\"" ~/work/case/case.yaml
+  yq -i ".github_account.login = \"$cl\" | .github_account.name = \"$cname\" | .github_account.email = \"$cemail\"" "$WS_ROOT/case/case.yaml"
   ws accounts sync >/dev/null
   ws backup init || echo "R2 の初期化に失敗: 鍵を直して ws backup init"
   switch_case
   [ "$backend" = op ] && ws secrets audit || true
-  echo "次: ~/work/case/case.yaml の orgs を編集 → ws case sync → ws accounts status → ws hq"
+  echo "次: $WS_ROOT/case/case.yaml の orgs を編集 → ws case sync → ws accounts status → ws hq"
 else
   # restore: 進行中の案件で PC を失ったとき。参加 (join) してロックを奪い、最新の handoff / 日次バックアップから再開する
   if [ "$backend" = local ]; then echo "== 4. 復旧用マスター age 秘密鍵を一時的に貼り付け =="; paste_master; fi

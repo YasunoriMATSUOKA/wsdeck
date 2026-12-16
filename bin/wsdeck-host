@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# wsdeck-host — Linux / macOS で案件フォルダを扱う (WSL の windows/wsdeck.ps1 に当たる)。
+#   1 案件 = 1 フォルダ ~/cases/<name> (= その案件の作業ルート WS_ROOT)。framework は ~/.wsdeck/framework を全案件で共有。
+#   agmsg は既定の DB を共有し、チーム = 案件名で分ける。herdr の session も案件名。
+#
+#   wsdeck-host new     <name>   案件フォルダを作り初回セットアップ (GitHub・1Password・案件 vault・R2)
+#   wsdeck-host join    <name>   進行中の案件にこの端末から参加 (端末間の引き継ぎ用。初回のみ)
+#   wsdeck-host restore <name>   端末を失った案件を R2 の最新から再開
+#   wsdeck-host open    <name>   案件の環境で herdr を開く (人間はここの hq ペインに話しかける)
+#   wsdeck-host shell   <name>   案件の環境でシェルを開く (ws case status など)
+#   wsdeck-host env     <name>   案件の環境変数を表示 (eval "$(wsdeck-host env <name>)")
+#   wsdeck-host ls               案件フォルダの一覧
+#   wsdeck-host remove  <name>   ws case end (または ws case leave) 済みの案件フォルダを削除 (案件名の入力で確認)
+set -euo pipefail
+# shellcheck source=../lib/platform.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/platform.sh"
+CASES="${WSDECK_CASES_DIR:-$HOME/cases}"
+PUB="${WSDECK_PUBLIC_DIR:-$HOME/.wsdeck-public}"
+export WSDECK_FW_DIR="${WSDECK_FW_DIR:-$HOME/.wsdeck/framework}"
+die() { echo "wsdeck-host: $*" >&2; exit 1; }
+[ "$WS_OS" != wsl ] || die "WSL では Windows 側の wsdeck.ps1 を使ってください (1 案件 = 1 ディストリ)"
+cmd="${1:-}"; name="${2:-}"
+need_name() { [[ "$name" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "案件名 ([a-z0-9-]) を指定してください"; }
+root() { echo "$CASES/$name"; }
+case_env() { # 案件の環境変数 (shell/ws.sh はこれらを上書きしない)
+  printf 'export WS_ROOT=%q AGMSG_TEAM=%q HERDR_SESSION=%q\n' "$(root)" "$name" "$name"; }
+firstboot() { # firstboot <new|join|restore>
+  local fb="$WSDECK_FW_DIR/bootstrap/case-firstboot.sh"; [ -x "$fb" ] || fb="$PUB/bootstrap/case-firstboot.sh"
+  [ -x "$fb" ] || die "case-firstboot.sh がありません (先に bootstrap/host-setup.sh)"
+  mkdir -p "$(root)"; eval "$(case_env)"; "$fb" "$1" "$name"; }
+case "$cmd" in
+  new|join|restore) need_name
+    if [ "$cmd" != restore ] && [ -e "$(root)/case" ]; then die "$(root) は既にあります"; fi
+    firstboot "$cmd"
+    echo "完了: wsdeck-host open $name (herdr が開いたら ws hq)";;
+  open) need_name; [ -d "$(root)/case" ] || die "案件 $name がありません (wsdeck-host ls)"
+    eval "$(case_env)"; cd "$WS_ROOT"
+    command -v herdr >/dev/null || die "herdr がありません"
+    herdr session attach "$name" 2>/dev/null || exec herdr --session "$name";;
+  shell) need_name; [ -d "$(root)" ] || die "案件 $name がありません"
+    eval "$(case_env)"; cd "$WS_ROOT"; echo "案件 $name のシェル (抜けるときは exit)"; exec "${SHELL:-bash}" -i;;
+  env) need_name; case_env;;
+  ls) [ -d "$CASES" ] || exit 0
+    for d in "$CASES"/*/; do [ -d "$d/case" ] || continue; n=$(basename "$d")
+      printf '%-24s %s\n' "$n" "$([ -f "$d/.ended" ] && echo "(ended)")"; done;;
+  remove) need_name; d="$(root)"; [ -d "$d" ] || die "$d がありません"
+    [ -f "$d/.ended" ] || [ "${3:-}" = --force ] || die "$name は ws case end (または ws case leave) が完了していません。中止"
+    read -r -p "$d を削除します (案件の作業データ・Docker 以外のファイルすべて)。「$name」と入力: " a
+    [ "$a" = "$name" ] || die "中止"
+    command -v herdr >/dev/null && herdr session kill "$name" >/dev/null 2>&1 || true
+    # agmsg の DB は案件間で共有なので、この案件のチームとメッセージを消す (WSL ではディストリごと消える分に当たる)
+    sc="$HOME/.agents/skills/agmsg/scripts"
+    if [ -x "$sc/team.sh" ]; then "$sc/team.sh" "$name" --delete --force --purge-messages --yes >/dev/null 2>&1 \
+      && echo "agmsg のチーム $name とメッセージを削除" || echo "warn: agmsg のチーム $name を削除できません ($sc/team.sh $name --delete --force --purge-messages)" >&2; fi
+    rm -rf -- "$d"
+    rep="$HOME/Documents/wsdeck-deletion"; line="| $(hostname -s 2>/dev/null || hostname) | $(date '+%Y-%m-%d %H:%M') | $(id -un) |"
+    for f in "$rep/$name"-*.md; do [ -f "$f" ] && echo "$line" >> "$f"; done
+    echo "removed $d (削除報告書に実施記録を追記: $rep)"
+    echo "Obsidian でこのフォルダを vault に登録していたら、Obsidian の vault 一覧からも外してください";;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
+esac

@@ -5,7 +5,7 @@
 ## 道具
 - `ws` (`ws help`): 案件・タスク・worktree・env・データ・バックアップ・定例
 - `herdr`: `herdr agent list` / `herdr agent read <pane> --lines 40` / `herdr agent wait <pane> --until done`
-- `/agmsg`: team `work`、自分は `hq`
+- `/agmsg`: team は `$AGMSG_TEAM` (WSL は `work`、Linux / macOS は案件名)、自分は `hq`
 - 案件の構成: `ws case status` (alias ⇔ org/repo の対応表。複数 org にまたがる)
 
 ## GitHub アカウント (2つを混ぜない)

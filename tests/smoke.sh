@@ -6,6 +6,8 @@ set -euo pipefail
 BACKEND="${WSDECK_TEST_BACKEND:-local}"
 unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH   # 実環境 (ws.sh) の保存先を持ち込まない
 FW="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../lib/platform.sh
+. "$FW/lib/platform.sh"   # macOS (CI の macos ジョブ): Homebrew の GNU コマンドを PATH の先頭に
 T="$(mktemp -d)"; trap 'rm -rf -- "${T:?}"' EXIT
 export HOME="$T/home" WS_ROOT="$T/home/work" WSDECK_HOME="$FW" WSDECK_CONFIG="$T/wsdeck.yaml"
 export FAKE="$T/fake" PATH="$T/bin:$FW/bin:$PATH" SOPS_AGE_KEY_FILE="$T/keys.txt"
@@ -171,7 +173,11 @@ export WSDECK_DEVICE=dev-a
 ws() { "$FW/bin/ws" "$@"; }
 
 # agmsgd (systemd のユーザーサービス) はシェルの環境変数を引き継がない → environment.d で同じ保存先を渡す (実機で確認)
-chk "agmsgd にも agmsg の保存先を渡す (environment.d)" grep -qx "AGMSG_STORAGE_PATH=$WS_ROOT/state/agmsg" "$HOME/.config/environment.d/60-wsdeck-agmsg.conf"
+# agmsg の保存先: WSL は作業ルート配下 (ディストリ = 案件)。Linux / macOS は agmsg の既定の DB を案件間で共有し、チームで分ける
+if [ "$WS_OS" = wsl ]; then AGS="$WS_ROOT/state/agmsg"
+  chk "agmsgd にも agmsg の保存先を渡す (environment.d)" grep -qx "AGMSG_STORAGE_PATH=$AGS" "$HOME/.config/environment.d/60-wsdeck-agmsg.conf"
+else AGS=""
+  chk "Linux / macOS: agmsg の保存先を固定しない (environment.d を書かない)" test ! -e "$HOME/.config/environment.d/60-wsdeck-agmsg.conf"; fi
 chk "保存先は shell/ws.sh・ws と同じ" bash -c "grep -q 'AGMSG_STORAGE_PATH=\"\$WS_ROOT/state/agmsg\"' '$FW/shell/ws.sh' && grep -q 'AGMSG_STORAGE_PATH:-\$STATE/agmsg' '$FW/bin/ws'"
 
 # WSL から起動した Windows の exe は、端末に溜まった入力を読んで捨てる。シェル起動中 (.bashrc → shell/ws.sh) に
@@ -237,7 +243,9 @@ chk "case.yaml toolchain → ~/work/mise.toml" bash -c "grep -qx '\"node\" = \"2
 chk "既定ツールチェーンは node=lts / ruby 4.0" bash -c "grep -q '^node   = \"lts\"' '$FW/toolchain/mise.toml' && grep -q '^ruby   = \"4.0\"' '$FW/toolchain/mise.toml'"
 chk "mise 既定設定は framework へのリンク" test "$(readlink "$HOME/.config/mise/config.toml")" = "$FW/toolchain/mise.toml"
 export WSDECK_DOCKER_LOCK="$T/docker.lock"; echo "case-other 2026-11-29" > "$WSDECK_DOCKER_LOCK"
-if WSL_DISTRO_NAME=case-demo ws docker rootful >/dev/null 2>&1; then ng "rootful docker は他ディストリ使用中なら拒否"; else ok "rootful docker は他ディストリ使用中なら拒否"; fi
+if [ "$WS_OS" = mac ]; then   # macOS の Docker は VM の中。rootless / rootful の切替は行わず案内だけ
+  chk "macOS: ws docker rootful は切り替えず案内する" bash -c "ws docker rootful 2>&1 | grep -q 'Docker Desktop'"
+elif WSL_DISTRO_NAME=case-demo ws docker rootful >/dev/null 2>&1; then ng "rootful docker は他ディストリ使用中なら拒否"; else ok "rootful docker は他ディストリ使用中なら拒否"; fi
 rm -f -- "$WSDECK_DOCKER_LOCK"
 
 # ---- アカウント分離 ----
@@ -360,9 +368,9 @@ AG="$HOME/.agents/skills/agmsg/scripts"; mkdir -p "$AG"
 printf '#!/usr/bin/env bash\nf="$FAKE/agmsg-team-$1.json"; [ -f "$f" ] || { echo "Team not found: $1"; exit 1; }; cat "$f"\n' > "$AG/team.sh"
 printf '#!/usr/bin/env bash\necho "messages of $2"\n' > "$AG/history.sh"
 printf '#!/usr/bin/env bash\necho "$1 $2 $3 $4 storage=${AGMSG_STORAGE_PATH:-}" >> "$FAKE/agmsg-join.log"\n' > "$AG/join.sh"; chmod +x "$AG"/*.sh
-mkdir -p "$AG/internal"; printf '#!/usr/bin/env bash\nmkdir -p "$AGMSG_STORAGE_PATH" && : > "$AGMSG_STORAGE_PATH/messages.db"\n' > "$AG/internal/init-db.sh"
+mkdir -p "$AG/internal"; printf '#!/usr/bin/env bash\nd="${AGMSG_STORAGE_PATH:-$(dirname "$0")/../../db}"; mkdir -p "$d" && : > "$d/messages.db"\n' > "$AG/internal/init-db.sh"
 chk "herdr ペイン起動" ws pane "$id" labs-api
-chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
+chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$AGS" "$FAKE/agmsg-join.log"
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
 # 閉じたペインの行が .herdr に残っていても、生きているペインから分割する (pane_not_found にならない)
 echo "w1:p9 gone" >> "$WS_ROOT/tasks/$id/.herdr"; echo w1:p1 > "$FAKE/herdr-live"
@@ -371,8 +379,8 @@ chk "pane: 生きているペインから分割" bash -c "grep 'pane split' '$FA
 chk "pane: 閉じたペインの行を記録から消す" bash -c "! grep -q '^w1:p9' '$WS_ROOT/tasks/$id/.herdr'"
 rm -f "$FAKE/herdr-live"
 chk "hq ペイン起動" ws hq
-chk "hq: 起動前に agmsg の保存ファイルを用意" test -f "$WS_ROOT/state/agmsg/messages.db"
-chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$WS_ROOT/state/agmsg" "$FAKE/agmsg-join.log"
+chk "hq: 起動前に agmsg の保存ファイルを用意" test -f "${AGS:-$AG/../db}/messages.db"
+chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$AGS" "$FAKE/agmsg-join.log"
 # ws reseat: agmsgd が届けられない席 (messaging_socket_missing) にだけ actas を打ち込む。自分の席と終了した席は除く
 printf '#!/usr/bin/env bash\ncat <<X\nagmsgd is running (gen 1, version v1.9.5)\nClaude Code work/hq: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-a: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-b: last daemon observation: unaddressable (session_ended)\nClaude Code work/w-c: last daemon observation: addressable\nX\n' > "$AG/agmsg"
 printf '#!/usr/bin/env bash\nf=; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && f=$2; shift; done; echo "$(cat "$f")" >> "$FAKE/agmsg-poke.log"\n' > "$AG/poke.sh"; chmod +x "$AG"/agmsg "$AG"/poke.sh
@@ -497,5 +505,21 @@ chk ".ended マーカー" test -f "$WS_ROOT/.ended"
 dev_b; ws sync >/dev/null 2>&1 || true
 chk "B の古い worklog clone は自動で取り直し" test -z "$(git -C "$WS_ROOT/worklog" log --all --oneline -- cases/demo)"
 chk "B に案件の日報ファイルが残らない" test ! -e "$WS_ROOT/worklog/cases/demo"
+
+# ---- Linux / macOS: 1 案件 = 1 フォルダ (lib/platform.sh・bin/wsdeck-host) ----
+CR="$HOME/cases"; mkdir -p "$CR/acme-x/case/tasks/t1" "$CR/acme-y/case"; touch "$CR/acme-y/.ended"
+guess() { (cd "$1" && env -u WS_ROOT -u AGMSG_TEAM -u HERDR_SESSION WS_OS=linux bash -c '. "$0"; echo "${WS_ROOT:-} ${AGMSG_TEAM:-} ${HERDR_SESSION:-}"' "$FW/lib/platform.sh"); }
+chk "host: 案件フォルダの中なら WS_ROOT・チーム・session を推定" test "$(guess "$CR/acme-x/case/tasks/t1")" = "$CR/acme-x acme-x acme-x"
+chk "host: 案件フォルダの外では推定しない" test "$(guess "$T")" = "  "
+chk "host: WSL では推定しない (~/work 固定)" bash -c "cd '$CR/acme-x' && env -u WS_ROOT WS_OS=wsl bash -c '. \"$FW/lib/platform.sh\"; test -z \"\${WS_ROOT:-}\"'"
+chk "host: env は案件の環境変数を出す" bash -c "WS_OS=linux wsdeck-host env acme-x | grep -q 'WS_ROOT=$CR/acme-x AGMSG_TEAM=acme-x HERDR_SESSION=acme-x'"
+chk "host: ls は案件と終了済みを出す" bash -c "out=\$(WS_OS=linux wsdeck-host ls); grep -q '^acme-x' <<<\"\$out\" && grep -q '^acme-y.*(ended)' <<<\"\$out\""
+chk "host: 案件名の形式を検査" bash -c "! WS_OS=linux wsdeck-host new 'Bad_Name' </dev/null"
+chk "host: 既存の案件に new しない" bash -c "! WS_OS=linux wsdeck-host new acme-x </dev/null"
+chk "host: case end 前の案件は remove しない" bash -c "! echo acme-x | WS_OS=linux wsdeck-host remove acme-x && test -d '$CR/acme-x'"
+chk "host: 名前が違えば remove しない" bash -c "! echo nope | WS_OS=linux wsdeck-host remove acme-y && test -d '$CR/acme-y'"
+echo acme-y | WS_OS=linux wsdeck-host remove acme-y >/dev/null 2>&1 || true
+chk "host: case end 済みは名前の入力で remove" test ! -e "$CR/acme-y"
+chk "host: WSL では wsdeck.ps1 を案内して止める" bash -c "! WS_OS=wsl wsdeck-host ls"
 
 echo; echo "passed=$pass failed=$fail"; [ "$fail" -eq 0 ]
