@@ -113,7 +113,7 @@ role_login()     { case "$1" in personal) personal_login;; case) case_login;; *)
 
 gh_as() { # gh_as <personal|case|admin> <gh args...>   admin = 個人アカウントの delete_repo 付きトークン (未設定なら personal)
   local role="$1"; shift; local login; login=$(role_login "${role/admin/personal}")
-  local tok; tok=$(gh_token "$role") && [ -n "$tok" ] || { is_op && die "$role ($login) のトークンを 1Password から取得できません (ws secrets status)"; die "gh に $login がログインしていません (gh auth login で追加)"; }
+  local tok; tok=$(gh_token "$role") && [ -n "$tok" ] || { is_op && die "$role ($login) のトークンを 1Password から取得できません。人間が ws secrets unlock で承認するまで再試行しない (ws secrets status)"; die "gh に $login がログインしていません (gh auth login で追加)"; }
   GH_TOKEN="$tok" gh "$@"; }
 
 owner_role() { # owner_role <owner> → personal|case (不明なら失敗 = 認証情報を渡さない)
