@@ -33,8 +33,9 @@ if [ "$backend" = op ]; then
          echo "   1) brew install --cask 1password 1password-cli (bootstrap/host-setup.sh が入れます)"
          echo "   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、Touch ID を有効に";;
     *)   echo "-- 1Password の準備 (初回のみ):"
-         echo "   1) 1Password のデスクトップアプリと CLI (bootstrap/host-setup.sh が apt で入れます)"
-         echo "   2) 1Password アプリ > 設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON、システム認証を有効に";;
+         echo "   1) 1Password のデスクトップアプリと CLI (bootstrap/host-setup.sh が apt で入れます。snap / flatpak 版は CLI と連携できません)"
+         echo "   2) 1Password アプリ > 設定 > セキュリティ: 「システム認証でロック解除」を ON にしてアプリを再起動し、"
+         echo "      設定 > 開発者: 「1Password CLI と連携」と「SSH エージェント」を ON (先にシステム認証を ON にしないと選べません)";;
   esac
   cat <<'EOF'
    3) 個人アカウントの PAT (fine-grained 推奨。案件 vault を作るので Administration: write) を

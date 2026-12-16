@@ -36,6 +36,8 @@ WSDECK_PUBLIC_REPO=<you>/wsdeck /tmp/wsdeck/bootstrap/host-setup.sh     # --mini
 - **macOS:** Homebrew が必要です。GNU の coreutils / sed / grep / findutils と bash 5 を入れ、ws の中で PATH の先頭に置きます (`lib/platform.sh`)。
 - **Raspberry Pi:** 既定は `--minimal` です。PHP と Ruby のソースビルドを避け、ws に必要なもの (node・pnpm・yq・sops) だけを入れます。
 - **その後:** Claude Code を入れ、1Password アプリの「設定 > 開発者」で「CLI と連携」と「SSH エージェント」を ON にします。
+  - **Linux:** 「CLI と連携」は、先に「設定 > セキュリティ」で「システム認証でロック解除」を ON にし、アプリを再起動してから選べます。
+  - **Linux:** snap (App Center) / flatpak 版の 1Password は CLI と連携できません。入っていると host-setup.sh は止まるので、`sudo snap remove 1password` (flatpak は `flatpak uninstall com.onepassword.OnePassword`) で外してから再実行してください (apt 版が入ります)。
 
 ## 案件
 

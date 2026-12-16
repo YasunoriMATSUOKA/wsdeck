@@ -40,6 +40,13 @@ else
   else sudo apt install -y git gh jq sqlite3 age restic rclone git-filter-repo rsync curl unzip zip ca-certificates gnupg build-essential uidmap dbus-user-session slirp4netns passt fuse-overlayfs; fi
   echo 'fs.inotify.max_user_watches=524288' | sudo tee /etc/sysctl.d/60-inotify.conf >/dev/null
   # 1Password (デスクトップアプリ + CLI。amd64 / arm64)。apt リポジトリは公式の手順どおり
+  # snap (App Center) / flatpak 版のアプリは「CLI と連携」ができないので、先に外してもらう
+  for pm in snap flatpak; do
+    if command -v "$pm" >/dev/null && grep -qi 1password <<<"$("$pm" list 2>/dev/null)"; then
+      rm_cmd=$([ "$pm" = snap ] && echo "sudo snap remove 1password" || echo "flatpak uninstall com.onepassword.OnePassword")
+      echo "$pm 版の 1Password が入っています。$pm 版は 1Password CLI と連携できないので、$rm_cmd してから再実行してください (apt 版を入れます)"; exit 1
+    fi
+  done
   if ! command -v op >/dev/null; then
     arch=$(dpkg --print-architecture)
     curl -fsSL https://downloads.1password.com/linux/keys/1password.asc | sudo gpg --dearmor --yes -o /usr/share/keyrings/1password-archive-keyring.gpg
@@ -93,4 +100,5 @@ echo
 echo "完了。次の手順:"
 echo "  1) Claude Code (使うなら Codex CLI も) を公式手順で入れる。ログインは最初の案件で"
 echo "  2) 1Password アプリにサインインし、設定 > 開発者 で「CLI と連携」と「SSH エージェント」を ON"
+[ "$WS_OS" = mac ] || echo "     (Linux は先に 設定 > セキュリティ で「システム認証でロック解除」を ON → アプリを再起動 → 開発者の「CLI と連携」を ON)"
 echo "  3) 新しいシェルで: wsdeck-host new <案件名>   (既存の案件に参加するなら wsdeck-host join <案件名>)"
