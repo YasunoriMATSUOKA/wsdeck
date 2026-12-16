@@ -243,7 +243,9 @@ chk "case.yaml toolchain → ~/work/mise.toml" bash -c "grep -qx '\"node\" = \"2
 chk "既定ツールチェーンは node=lts / ruby 4.0" bash -c "grep -q '^node   = \"lts\"' '$FW/toolchain/mise.toml' && grep -q '^ruby   = \"4.0\"' '$FW/toolchain/mise.toml'"
 chk "mise 既定設定は framework へのリンク" test "$(readlink "$HOME/.config/mise/config.toml")" = "$FW/toolchain/mise.toml"
 export WSDECK_DOCKER_LOCK="$T/docker.lock"; echo "case-other 2026-11-29" > "$WSDECK_DOCKER_LOCK"
-if WSL_DISTRO_NAME=case-demo ws docker rootful >/dev/null 2>&1; then ng "rootful docker は他ディストリ使用中なら拒否"; else ok "rootful docker は他ディストリ使用中なら拒否"; fi
+if [ "$WS_OS" = mac ]; then   # macOS の Docker は VM の中。rootless / rootful の切替は行わず案内だけ
+  chk "macOS: ws docker rootful は切り替えず案内する" bash -c "ws docker rootful 2>&1 | grep -q 'Docker Desktop'"
+elif WSL_DISTRO_NAME=case-demo ws docker rootful >/dev/null 2>&1; then ng "rootful docker は他ディストリ使用中なら拒否"; else ok "rootful docker は他ディストリ使用中なら拒否"; fi
 rm -f -- "$WSDECK_DOCKER_LOCK"
 
 # ---- アカウント分離 ----
