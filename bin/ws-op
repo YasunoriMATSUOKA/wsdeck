@@ -9,9 +9,11 @@
 #   - 承認ダイアログに誰も応答しないと固まる → timeout (WSDECK_OP_TIMEOUT 秒, 既定 90)
 #   - 出力の CR を除去
 set -euo pipefail
+# shellcheck source=../lib/platform.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/platform.sh"   # macOS: GNU timeout 等を PATH に
 find_op() {
   [ -n "${WSDECK_OP:-}" ] && { echo "$WSDECK_OP"; return; }
-  if grep -qi microsoft /proc/version 2>/dev/null; then
+  if [ "$WS_OS" = wsl ]; then
     local c
     for c in /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Links/op.exe \
              "/mnt/c/Program Files/1Password CLI/op.exe" \
@@ -21,7 +23,11 @@ find_op() {
   fi
   command -v op 2>/dev/null; }
 [ "${1:-}" = --which ] && { find_op || exit 1; exit 0; }
-op=$(find_op) || { echo "ws-op: 1Password CLI が見つかりません (Windows で: winget install AgileBits.1Password.CLI、アプリの設定 > 開発者 > CLI と連携 を ON)" >&2; exit 127; }
+case "$WS_OS" in
+  wsl) _how="Windows で: winget install AgileBits.1Password.CLI";;
+  mac) _how="brew install --cask 1password-cli";;
+  *)   _how="1Password の apt リポジトリから 1password-cli を入れる (bootstrap/host-setup.sh)";; esac
+op=$(find_op) || { echo "ws-op: 1Password CLI が見つかりません ($_how。アプリの設定 > 開発者 > CLI と連携 を ON)" >&2; exit 127; }
 if [ "${1:-}" = run ] && [[ "$op" == *.exe ]]; then
   echo "ws-op: op.exe run は Windows 側でコマンドを実行するため WSL では使えません。代わりに: ws run -- <cmd>" >&2; exit 2; fi
 if [[ "$op" == *.exe ]]; then

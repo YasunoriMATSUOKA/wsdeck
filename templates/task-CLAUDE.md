@@ -9,7 +9,7 @@
 1. 作業開始・判断・完了・つまずきの節目で `ws log "<1行要約>"`。つまずき・やり直し・人間待ちも正直に書く (改善提案の材料になる)。
 2. 設計判断は `_vault/adr/NNNN-<slug>.md` (雛形: {{root}}/case/templates/adr.md)。
 3. 同僚向け文書の下書きは `_vault/drafts/`、私的メモは `_vault/notes/`、画像は `_vault/assets/`。リンクは Obsidian 形式 `[[...]]` 可。
-4. データディレクトリ (case.yaml の data:) は `~/work/data` へのリンク。大きなファイルを git に入れない。迷ったら `ws data scan`。
+4. データディレクトリ (case.yaml の data:) は `$WS_ROOT/data` へのリンク。大きなファイルを git に入れない。迷ったら `ws data scan`。
 5. `_vault` / `.env` / データをリポジトリにコミットしない。アプリ・テスト・マイグレーションの起動は `ws run -- <cmd>` (秘密は環境変数で注入され、ファイルに残らない)。`.env` の値を表示・ログ出力・コピーしない。`op` を直接呼ばない。
    1Password の承認待ちで止まったら (`ws: 1Password の承認が…`) 再試行を繰り返さず hq に「承認待ち」と返す。`php artisan config:cache` など値をファイルに展開するコマンドは使わない。
 6. 指示は hq から agmsg で届く。完了・ブロック時は hq に「結果 / 次に判断が必要な点」を短く返す。

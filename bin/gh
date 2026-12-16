@@ -5,6 +5,8 @@
 #   - gh auth switch / gh の保存トークンに依存しない (並行作業でアカウントが入れ替わる事故を防ぐ)
 #   - 対応表に無い owner には何も渡さない (誤ったアカウントで書き込まない)
 set -euo pipefail
+# shellcheck source=../lib/platform.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/platform.sh"   # Linux / macOS: カレントの案件フォルダから WS_ROOT を推定
 self=$(readlink -f "$0"); real=""
 IFS=: read -ra _p <<<"$PATH"
 for d in "${_p[@]}"; do c="$d/gh"; [ -x "$c" ] && [ "$(readlink -f "$c")" != "$self" ] && { real="$c"; break; }; done

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Ubuntu 26.04 では wslu (wslview) が廃止されたため、Windows 既定ブラウザで URL を開く代替。
-# BROWSER=ws-browser として gh auth login 等から使う。
-# Windows の exe は端末に溜まった入力を読んで捨てるので </dev/null を渡す (shell/ws.sh 参照)
-exec /mnt/c/Windows/explorer.exe "$1" </dev/null
+# BROWSER=ws-browser として gh auth login 等から使う。URL を既定のブラウザで開く。
+#   WSL: Ubuntu 26.04 では wslu (wslview) が廃止されたため Windows の explorer.exe で開く。macOS: open、Linux: xdg-open
+# shellcheck source=../lib/platform.sh
+. "$(dirname "$(readlink -f "$0")")/../lib/platform.sh"
+ws_open "$1"

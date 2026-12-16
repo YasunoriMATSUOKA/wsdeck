@@ -2,6 +2,7 @@
 
 Claude Code / Codex などの CLI エージェントを [herdr](https://herdr.dev) と [agmsg](https://github.com/fujibee/agmsg) で並列に動かし、
 **1案件 = 1 WSL ディストリ** で複数 GitHub org × 複数リポを扱うための作業基盤。
+Linux / macOS (Ubuntu 26.04・Raspberry Pi OS 64bit・Apple Silicon の Mac) では **1案件 = 1 フォルダ** で同じことができる → [docs/hosts.md](docs/hosts.md)
 
 - 案件開始: ベースディストリを複製 → テンプレから private な案件リポ (= Obsidian vault) を作成
 - 日中: 司令塔 (hq) ペインに指示を集約、タスク×リポ×レーン単位の git worktree でワーカーが並行作業

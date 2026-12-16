@@ -38,8 +38,9 @@ secrets:
   ssh:
     transport: https              # https (推奨: owner 別の credential helper) | ssh (ssh.exe + 1Password SSH エージェント)
     signing: false                # true: 1Password の SSH 鍵でコミット署名 (op-ssh-sign-wsl.exe)。署名ごとに承認が出る点に注意
-    exe: ""                       # 空なら /mnt/c/Windows/System32/OpenSSH/ssh.exe
-    sign_program: ""              # 空なら %LOCALAPPDATA%\1Password\app\8\op-ssh-sign-wsl.exe を探す
+    exe: ""                       # 空なら WSL: /mnt/c/Windows/System32/OpenSSH/ssh.exe / Linux・macOS: ssh
+    sign_program: ""              # 空なら WSL: %LOCALAPPDATA%\1Password\app\8\op-ssh-sign-wsl.exe / macOS: 1Password.app の op-ssh-sign / Linux: /opt/1Password/op-ssh-sign
+    agent_sock: ""                # Linux / macOS のみ。空なら 1Password の SSH エージェントの既定のソケット
   exceptions:
     age_key_file: { reason: "" }  # 例外として age 鍵ファイルをローカルに置く場合だけ理由を書く
 obsidian:

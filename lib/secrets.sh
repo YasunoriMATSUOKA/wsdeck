@@ -277,8 +277,10 @@ cmd_secrets() { local sub="${1:-status}"; shift || true
 
 # ---------- SSH (1Password SSH エージェント経由。秘密鍵はローカルに置かない) ----------
 ssh_exe()  { local s; s=$(pget '.secrets.ssh.exe'); [ -n "$s" ] && { echo "$s"; return; }; [ -n "${WSDECK_SSH_EXE:-}" ] && { echo "$WSDECK_SSH_EXE"; return; }
-  [ -x /mnt/c/Windows/System32/OpenSSH/ssh.exe ] && echo /mnt/c/Windows/System32/OpenSSH/ssh.exe; }
+  if is_wsl; then [ -x /mnt/c/Windows/System32/OpenSSH/ssh.exe ] && echo /mnt/c/Windows/System32/OpenSSH/ssh.exe
+  else command -v ssh; fi; }   # Linux / macOS: 標準の ssh + 1Password の SSH エージェント (IdentityAgent)
 sign_exe() { local s; s=$(pget '.secrets.ssh.sign_program'); [ -n "$s" ] && { echo "$s"; return; }; [ -n "${WSDECK_SSH_SIGN:-}" ] && { echo "$WSDECK_SSH_SIGN"; return; }
+  is_wsl || { ws_op_ssh_sign; return; }
   local c; for c in /mnt/c/Users/*/AppData/Local/1Password/app/8/op-ssh-sign-wsl.exe /mnt/c/Users/*/AppData/Local/Microsoft/WindowsApps/op-ssh-sign-wsl.exe; do [ -x "$c" ] && { echo "$c"; return; }; done; }
 win_home() { [ -n "${WSDECK_WIN_HOME:-}" ] && { echo "$WSDECK_WIN_HOME"; return; }
   local u; u=$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r'); [ -n "$u" ] && wslpath "$u"; }   # exe には </dev/null (shell/ws.sh 参照)
@@ -291,14 +293,17 @@ ssh_apply() { # ssh_apply <git-dir> <personal|case>   リポ単位で鍵 (と署
   [ "${transport:-https}" = ssh ] || [ "$signing" = true ] || return 0
   local pub; pub=$(ssh_pubkey "$role" 2>/dev/null) || { warn "$role の SSH 公開鍵を 1Password から取れません ($d)"; return 0; }
   if [ "${transport:-https}" = ssh ]; then
-    local exe wh pf; exe=$(ssh_exe); [ -n "$exe" ] || { warn "ssh.exe が見つかりません"; return 0; }
-    wh=$(win_home) || true; [ -n "$wh" ] || { warn "Windows のホームが分かりません (WSDECK_WIN_HOME)"; return 0; }
+    local exe wh pf; exe=$(ssh_exe); [ -n "$exe" ] || { warn "ssh が見つかりません"; return 0; }
+    if is_wsl; then wh=$(win_home) || true; [ -n "$wh" ] || { warn "Windows のホームが分かりません (WSDECK_WIN_HOME)"; return 0; }
+    else wh="$HOME"; fi
     pf="$wh/.ssh/wsdeck/$(role_login "$role").pub"; mkdir -p "$(dirname "$pf")"; printf '%s\n' "$pub" > "$pf"
     # 鍵を 1 本に絞る (GitHub は先に通った鍵のアカウントとして扱う + サーバー側の試行回数上限)
-    git -C "$d" config core.sshCommand "$(sq "$exe") -o IdentitiesOnly=yes -i $(sq "$(wslpath -w "$pf" 2>/dev/null || echo "$pf")")"
+    if is_wsl; then git -C "$d" config core.sshCommand "$(sq "$exe") -o IdentitiesOnly=yes -i $(sq "$(wslpath -w "$pf" 2>/dev/null || echo "$pf")")"
+    else local sock; sock=$(pget '.secrets.ssh.agent_sock'); sock="${sock:-$(ws_op_ssh_sock)}"
+      git -C "$d" config core.sshCommand "$(sq "$exe") -o IdentitiesOnly=yes -o IdentityAgent=$(sq "$sock") -i $(sq "$pf")"; fi
   fi
   if [ "$signing" = true ]; then
-    local se; se=$(sign_exe); [ -n "$se" ] || { warn "op-ssh-sign-wsl.exe が見つかりません (署名なし)"; return 0; }
+    local se; se=$(sign_exe); [ -n "$se" ] || { warn "1Password の op-ssh-sign が見つかりません (署名なし)"; return 0; }
     git -C "$d" config gpg.format ssh; git -C "$d" config user.signingkey "key::$pub"
     git -C "$d" config gpg.ssh.program "$se"; git -C "$d" config commit.gpgsign true
   fi; }

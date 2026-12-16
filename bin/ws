@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ws — wsdeck: 1案件 = 1 WSL ディストリ。複数 GitHub org × 複数リポを案件単位で扱う作業基盤。
+# ws — wsdeck: 1案件 = 1 WSL ディストリ (Linux / macOS は 1 フォルダ。lib/platform.sh)。複数 GitHub org × 複数リポを案件単位で扱う作業基盤。
 #
 #   ~/work/
 #     framework/   wsdeck-private の clone (この ws 自身。private/ に個人設定)
@@ -15,8 +15,10 @@ set -euo pipefail
 # git の credential helper・gh シム・IDE・cron から呼ばれても動くように、無ければ mise の shims を足す (2026-11 実機で確認)
 command -v yq >/dev/null 2>&1 || PATH="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims:$PATH"
 
-WS_ROOT="${WS_ROOT:-$HOME/work}"
 WSDECK_HOME="${WSDECK_HOME:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+# shellcheck source=../lib/platform.sh
+. "$WSDECK_HOME/lib/platform.sh"   # WS_OS (wsl|linux|mac)、macOS では GNU のコマンドを PATH の先頭に、案件フォルダの推定
+WS_ROOT="${WS_ROOT:-$HOME/work}"
 PCFG="${WSDECK_CONFIG:-$WSDECK_HOME/private/wsdeck.yaml}"
 CASE="$WS_ROOT/case"; CASE_YAML="$CASE/case.yaml"
 VAULT="$CASE"                      # 記録の置き場 (= Obsidian vault)
@@ -25,9 +27,12 @@ MIRRORS="$WS_ROOT/mirrors"; TASKS="$WS_ROOT/tasks"; DATA="$WS_ROOT/data"
 SECRETS="$WS_ROOT/secrets"; STATE="$WS_ROOT/state"
 AGMSG_DIR="${AGMSG_DIR:-$HOME/.agents/skills/agmsg}"
 AGMSG_TEAM="${AGMSG_TEAM:-work}"   # wsdeck の約束事 (agmsg 自身はこの変数を読まない。ws が join.sh に渡す)
-export AGMSG_STORAGE_PATH="${AGMSG_STORAGE_PATH:-$STATE/agmsg}"   # agmsg の DB を作業ルート配下に (shell/ws.sh と同じ。IDE 等から呼ばれても揃える)
+# agmsg の DB: WSL は作業ルート配下 (shell/ws.sh と同じ。IDE 等から呼ばれても揃える)。
+# Linux / macOS は 1 ユーザーに複数案件が同居し、配信デーモン (agmsgd) はインストールごとに 1 つの DB しか見ないため、
+# 既定の DB を共有して案件ごとにチームを分ける (AGMSG_TEAM = 案件名。wsdeck-host open が設定)
+[ "$WS_OS" = wsl ] && export AGMSG_STORAGE_PATH="${AGMSG_STORAGE_PATH:-$STATE/agmsg}"
 EVENTS="$STATE/events.jsonl"
-DEVICE="${WSDECK_DEVICE:-$(cat /etc/hostname 2>/dev/null || hostname)}"   # WSL では Windows のコンピュータ名
+DEVICE="${WSDECK_DEVICE:-$(cat /etc/hostname 2>/dev/null || hostname -s 2>/dev/null || hostname)}"   # WSL では Windows のコンピュータ名
 HO_DIR="$VAULT/.handoff"       # 引き継ぎの台帳 (vault = GitHub で共有): lock.json / pending/ / done/ / recipients
 HO_STATE="$STATE/handoff"      # 引き継ぎの中身 (state = R2 で共有): <hid>/bundles, sessions
 
@@ -38,7 +43,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' が見つかりません";
 today(){ date '+%Y-%m-%d'; }
 sha()  { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 sq()   { printf "'%s'" "${1//\'/\'\\\'\'}"; }
-is_wsl(){ grep -qi microsoft /proc/version 2>/dev/null; }
+is_wsl(){ [ "$WS_OS" = wsl ]; }
 
 # ---------- config (YAML は yq で一度 JSON 化し、以降は jq) ----------
 y2j() { yq -o=json '.' "$1" 2>/dev/null || yq '.' "$1"; }
@@ -363,7 +368,7 @@ case_end() { # ws case end [--dry-run] [--yes] [--force-devices]
   R2:              $r2url  (オブジェクト $r2n 件 / スナップショット $snapn 件)
   worklog:         cases/$name/  (関係するコミット $wl_hits 件 → 履歴ごと書き換え)
   wsdeck-private:  案件を示す語の出現 $(grep -c . <<<"$fw_hits" || true) 件 (自動では消さない。報告書に列挙)
-  この端末:        $DEVICE の WSL ディストリ一式 (最後に Windows 側で case-remove)
+  この端末:        $DEVICE の$(if is_wsl; then echo " WSL ディストリ一式 (最後に Windows 側で case-remove)"; else echo "案件フォルダ $WS_ROOT (最後に wsdeck-host remove $name)"; fi)
   他の端末:        ${devs:-$DEVICE}
 EOF2
   [ $dry -eq 1 ] && { info "dry-run: ここまで"; return 0; }
@@ -449,6 +454,7 @@ report_path() { # 削除報告書は Windows 側 (ディストリ削除後も残
   local d="${WSDECK_REPORT_DIR:-}"
   if [ -z "$d" ] && is_wsl && [ -x /mnt/c/Windows/System32/cmd.exe ]; then
     d=$(wslpath "$(/mnt/c/Windows/System32/cmd.exe /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r')" 2>/dev/null)/Documents/wsdeck-deletion; fi
+  [ -z "$d" ] && ! is_wsl && [ -d "$HOME/Documents" ] && d="$HOME/Documents/wsdeck-deletion"   # 案件フォルダの削除後も残る場所
   [ -n "$d" ] && [ -d "$(dirname "$d")" ] || d="${WSDECK_REPORT_DIR:-$WS_ROOT/../wsdeck-deletion}"
   echo "$d/$1-$(date +%Y%m%d-%H%M%S).md"; }
 
@@ -520,9 +526,13 @@ cmd_toolchain() { case "${1:-status}" in
 #   WSL2 の全ディストリは同じネットワーク名前空間を共有するため、rootful の dockerd を
 #   複数案件で同時に動かすと iptables / docker0 が衝突する。rootful は全ディストリで1つだけ (ロック)。
 # =====================================================================
-DOCKER_LOCK="${WSDECK_DOCKER_LOCK:-/mnt/wsl/wsdeck-docker-rootful.lock}"   # /mnt/wsl は全ディストリ共有
+DOCKER_LOCK="${WSDECK_DOCKER_LOCK:-$(if is_wsl; then echo /mnt/wsl; else echo "${TMPDIR:-/tmp}"; fi)/wsdeck-docker-rootful.lock}"   # /mnt/wsl は全ディストリ共有
 distro_name() { echo "${WSL_DISTRO_NAME:-$(hostname)}"; }
-cmd_docker() { case "${1:-status}" in
+cmd_docker() {
+  if [ "$WS_OS" = mac ]; then # macOS の Docker は VM の中 (Docker Desktop / OrbStack / colima)。rootless・rootful の切替は無い
+    case "${1:-status}" in setup|rootful|rootless) info "macOS では Docker Desktop・OrbStack・colima のどれかを使ってください (ws docker ${1:-status} は不要)"; return 0;;
+      status) echo "context: $(docker context show 2>/dev/null || echo '(docker なし)')"; return 0;; esac; fi
+  case "${1:-status}" in
   setup) # rootless を有効化 (初回起動時)
     command -v dockerd-rootless-setuptool.sh >/dev/null || die "docker-ce-rootless-extras が入っていません (base-setup.sh)"
     sudo loginctl enable-linger "${USER:-$(id -un)}" || true          # ログインしていなくても user サービスを動かす
@@ -894,7 +904,10 @@ cmd_open() { local id="$1" what="${2:-vault}" p; require_task "$id"
   if [ "$what" = vault ] && is_wsl && command -v wslpath >/dev/null; then
     # Obsidian (Windows 側の vault clone) で開く
     local v; v=$(pget '.obsidian.vault_name'); v="${v:-$(case_name)}"
-    /mnt/c/Windows/explorer.exe "obsidian://open?vault=$(jq -rn --arg v "$v" '$v|@uri')&file=$(jq -rn --arg f "tasks/$id/task" '$f|@uri')" </dev/null || true
+    ws_open "obsidian://open?vault=$(jq -rn --arg v "$v" '$v|@uri')&file=$(jq -rn --arg f "tasks/$id/task" '$f|@uri')" || true
+  elif [ "$what" = vault ] && { [ "$WS_OS" = mac ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }; then
+    # Linux / macOS は案件 vault ($WS_ROOT/case) を Obsidian で直接開く (初回は Obsidian で「フォルダを vault として開く」)
+    ws_open "obsidian://open?path=$(jq -rn --arg f "$p/task.md" '$f|@uri')" || echo "$p"
   elif [ "$what" = code ] && command -v code >/dev/null; then code "$p"; else echo "$p"; fi; }
 
 archive_agmsg() { local id="$1" out="$2" sc="$AGMSG_DIR/scripts"; [ -x "$sc/history.sh" ] || return 0
@@ -1258,7 +1271,7 @@ agmsg_join() { # agmsg_join <name> <type: claude-code|codex> <project dir>
 # agmsg 自身の初期化スクリプト (install 時の bootstrap。冪等・並行実行可) で、起動前に用意しておく。
 agmsg_store_init() {
   local init="$AGMSG_DIR/scripts/internal/init-db.sh"; [ -f "$init" ] || return 0
-  AGMSG_STORAGE_PATH="$AGMSG_STORAGE_PATH" bash "$init" >/dev/null 2>&1 || warn "agmsg の保存先を初期化できません ($AGMSG_STORAGE_PATH。agmsg doctor で確認)"; }
+  bash "$init" >/dev/null 2>&1 || warn "agmsg の保存先を初期化できません (${AGMSG_STORAGE_PATH:-agmsg の既定}。agmsg doctor で確認)"; }
 cmd_reseat() { local fix=0; [ "${1:-}" = --fix ] && fix=1
   local sc="$AGMSG_DIR/scripts" line seat name n=0 body
   [ -x "$sc/agmsg" ] || die "agmsg が見つかりません ($sc)"
@@ -1278,7 +1291,7 @@ cmd_hq() { mkdir -p "$WS_ROOT/hq"; agmsg_join hq claude-code "$WS_ROOT/hq"
   ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
 
 usage() { cat <<'EOF'
-ws — wsdeck (1案件 = 1 WSL ディストリ)
+ws — wsdeck (1案件 = WSL は 1 ディストリ、Linux / macOS は 1 フォルダ)
  案件       ws case init <name> | join <name> | leave | sync | status | end [--dry-run]   (end = 契約終了に伴う完全削除)
  リポ       ws mirror [alias..] | ws mirror-rm <alias>
  タスク     ws new <alias#N|org/repo#N|url> --type T [--repos a,b] | ws q <slug> --type T [--repos a] [--title t]

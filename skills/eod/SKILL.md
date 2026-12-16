@@ -7,10 +7,10 @@ description: 一日の終わりの定例。バックアップ・ミラー更新�
 
 hq ペインで実行する。人間の承認が要るのは Issue 投稿だけ (PR は draft で自律作成)。
 
-1. `ws eod` を実行。最後の行が素材ディレクトリ (`~/work/state/eod/<date>`)。
+1. `ws eod` を実行。最後の行が素材ディレクトリ (`$WS_ROOT/state/eod/<date>`)。
    - `backup.txt` が failed なら最初に人間へ知らせ、`ws backup ls` で直近の成功日時を添える (処理は続ける)。
    - `data-scan.txt` に大きな未 ignore ファイルがあれば、case.yaml の data: 追加か .gitignore を提案する。
-2. active なワーカーに「今日の作業を `ws log` で締めて」と agmsg で依頼し、`herdr agent wait <pane> --until done --timeout 120000` で待つ (待ちすぎない)。その後 `ws digest > ~/work/state/eod/<date>/digest.md` で素材を作り直す (`ws digest` は標準出力に出すだけで、ファイルは更新しない)。
+2. active なワーカーに「今日の作業を `ws log` で締めて」と agmsg で依頼し、`herdr agent wait <pane> --until done --timeout 120000` で待つ (待ちすぎない)。その後 `ws digest > "$WS_ROOT"/state/eod/<date>/digest.md` で素材を作り直す (`ws digest` は標準出力に出すだけで、ファイルは更新しない)。
 3. `/daily-report`
 4. `/issue-update` (投稿は承認制)
 5. `/kaizen`
