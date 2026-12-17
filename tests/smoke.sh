@@ -4,7 +4,7 @@
 #   WSDECK_TEST_BACKEND=op tests/smoke.sh   同じ流れを 1Password バックエンド (偽 op) で
 set -euo pipefail
 BACKEND="${WSDECK_TEST_BACKEND:-local}"
-unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH AGMSG_TEAM AGMSG_DIR WS_TASK WS_AGENT HERDR_SESSION HERDR_ENV   # 実環境 (ws.sh・wsdeck-host open・ws pane) の保存先・チーム・席を持ち込まない
+unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH AGMSG_TEAM AGMSG_DIR WS_TASK WS_AGENT HERDR_SESSION HERDR_ENV HERDR_SOCKET_PATH   # 実環境 (ws.sh・wsdeck-host open・ws pane) の保存先・チーム・席を持ち込まない
 FW="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=../lib/platform.sh
 . "$FW/lib/platform.sh"   # macOS (CI の macos ジョブ): Homebrew の GNU コマンドを PATH の先頭に
@@ -44,6 +44,16 @@ case "$1 $2" in
   "workspace list")   echo '{"workspaces":[{"workspace_id":"w1"}]}';;
   "pane list")        [ -f "$FAKE/herdr-live" ] && sed 's/.*/{"pane_id":"&"}/' "$FAKE/herdr-live" || echo '{}';;
   "pane split")       n=$(( $(grep -c 'pane split' "$FAKE/herdr.log") + 1 )); echo "{\"pane_id\":\"w1:p$n\"}";;
+  # セッションは $FAKE/herdr-sessions に「名前 running|stopped」で持つ。herdr 0.9.5 の実機の動きに合わせる:
+  # stop は動いていなければ 1、delete は動いていれば 1 (無いセッションの delete は 0)。kill は無いので usage エラー
+  "session list")     echo "{\"sessions\":[$(awk '{printf "%s{\"name\":\"%s\",\"running\":%s}", (NR>1 ? "," : ""), $1, ($2=="running" ? "true" : "false")}' "$FAKE/herdr-sessions" 2>/dev/null)]}";;
+  "session stop")     if [ -f "$FAKE/herdr-stop-fails" ] || ! grep -qx "$3 running" "$FAKE/herdr-sessions" 2>/dev/null; then
+                        echo '{"error":{"code":"session_stop_failed"}}' >&2; exit 1; fi
+                      sed -i "s/^$3 running\$/$3 stopped/" "$FAKE/herdr-sessions"; echo "stopped session $3";;
+  "session delete")   if grep -qx "$3 running" "$FAKE/herdr-sessions" 2>/dev/null; then
+                        echo '{"error":{"code":"session_delete_failed","message":"session is running; stop it before deleting"}}' >&2; exit 1; fi
+                      sed -i "/^$3 /d" "$FAKE/herdr-sessions" 2>/dev/null; echo "deleted session $3";;
+  "session "*)        echo "error: unrecognized subcommand '$2'" >&2; exit 2;;
   *) echo '{}';;
 esac
 EOF
@@ -507,7 +517,9 @@ chk "B の古い worklog clone は自動で取り直し" test -z "$(git -C "$WS_
 chk "B に案件の日報ファイルが残らない" test ! -e "$WS_ROOT/worklog/cases/demo"
 
 # ---- Linux / macOS: 1 案件 = 1 フォルダ (lib/platform.sh・bin/wsdeck-host) ----
-CR="$HOME/cases"; mkdir -p "$CR/acme-x/case/tasks/t1" "$CR/acme-y/case"; touch "$CR/acme-y/.ended"
+CR="$HOME/cases"; mkdir -p "$CR/acme-x/case/tasks/t1"
+for c in acme-y acme-s acme-n acme-f acme-h acme-o; do mkdir -p "$CR/$c/case"; touch "$CR/$c/.ended"; done
+printf '%s\n' 'acme-y running' 'acme-s stopped' 'acme-f running' 'acme-h running' 'other running' > "$FAKE/herdr-sessions"
 guess() { (cd "$1" && env -u WS_ROOT -u AGMSG_TEAM -u HERDR_SESSION WS_OS=linux bash -c '. "$0"; echo "${WS_ROOT:-} ${AGMSG_TEAM:-} ${HERDR_SESSION:-}"' "$FW/lib/platform.sh"); }
 chk "host: 案件フォルダの中なら WS_ROOT・チーム・session を推定" test "$(guess "$CR/acme-x/case/tasks/t1")" = "$CR/acme-x acme-x acme-x"
 chk "host: 案件フォルダの外では推定しない" test "$(guess "$T")" = "  "
@@ -518,8 +530,23 @@ chk "host: 案件名の形式を検査" bash -c "! WS_OS=linux wsdeck-host new '
 chk "host: 既存の案件に new しない" bash -c "! WS_OS=linux wsdeck-host new acme-x </dev/null"
 chk "host: case end 前の案件は remove しない" bash -c "! echo acme-x | WS_OS=linux wsdeck-host remove acme-x && test -d '$CR/acme-x'"
 chk "host: 名前が違えば remove しない" bash -c "! echo nope | WS_OS=linux wsdeck-host remove acme-y && test -d '$CR/acme-y'"
-echo acme-y | WS_OS=linux wsdeck-host remove acme-y >/dev/null 2>&1 || true
+: > "$FAKE/herdr.log"
+echo acme-y | WS_OS=linux wsdeck-host remove acme-y >/dev/null 2>"$T/rm.err" || true
 chk "host: case end 済みは名前の入力で remove" test ! -e "$CR/acme-y"
+chk "host: remove は案件の herdr セッションを stop してから delete" bash -c "test \"\$(grep '^herdr session [sd]' '$FAKE/herdr.log')\" = \"herdr session stop acme-y
+herdr session delete acme-y\" && ! grep -q '^acme-y ' '$FAKE/herdr-sessions' && test ! -s '$T/rm.err'"
+chk "host: remove は存在しない herdr サブコマンド (session kill) を呼ばない" bash -c "! grep -q 'session kill' '$FAKE/herdr.log'"
+: > "$FAKE/herdr.log"; echo acme-s | WS_OS=linux wsdeck-host remove acme-s >/dev/null 2>"$T/rm.err" || true
+chk "host: 止まっている herdr セッションは stop せず delete" bash -c "test ! -e '$CR/acme-s' && ! grep -q 'session stop' '$FAKE/herdr.log' && grep -q '^herdr session delete acme-s' '$FAKE/herdr.log' && test ! -s '$T/rm.err'"
+: > "$FAKE/herdr.log"; echo acme-n | WS_OS=linux wsdeck-host remove acme-n >/dev/null 2>"$T/rm.err" || true
+chk "host: herdr セッションが無いのは正常 (警告なし)" bash -c "test ! -e '$CR/acme-n' && ! grep -q 'session [sd]' '$FAKE/herdr.log' && test ! -s '$T/rm.err'"
+touch "$FAKE/herdr-stop-fails"; echo acme-f | WS_OS=linux wsdeck-host remove acme-f >/dev/null 2>"$T/rm.err" || true; rm -f "$FAKE/herdr-stop-fails"
+chk "host: herdr の stop が失敗したら警告して削除は続ける" bash -c "test ! -e '$CR/acme-f' && grep -q 'warn: herdr のセッション acme-f を止められません' '$T/rm.err'"
+: > "$FAKE/herdr.log"
+chk "host: 消そうとしている案件の herdr の中では remove しない" bash -c "out=\$(echo acme-h | HERDR_ENV=1 HERDR_SESSION=acme-h WS_OS=linux wsdeck-host remove acme-h 2>&1) && exit 1; grep -q 'herdr の外のターミナル' <<<\"\$out\" && test -d '$CR/acme-h' && test ! -s '$FAKE/herdr.log'"
+chk "host: socket がその案件のセッションでも remove しない" bash -c "! echo acme-h | HERDR_ENV=1 HERDR_SESSION= HERDR_SOCKET_PATH=/x/sessions/acme-h/herdr.sock WS_OS=linux wsdeck-host remove acme-h && test -d '$CR/acme-h'"
+echo acme-o | HERDR_ENV=1 HERDR_SESSION=other WS_OS=linux wsdeck-host remove acme-o >/dev/null 2>&1 || true
+chk "host: 別の案件の herdr の中からなら remove できる (今のセッションは止めない)" bash -c "test ! -e '$CR/acme-o' && grep -qx 'other running' '$FAKE/herdr-sessions'"
 : > "$FAKE/herdr.log"
 chk "host: herdr の中で open は herdr を呼ばずに外のターミナルを案内" bash -c "out=\$(HERDR_ENV=1 HERDR_SESSION=other WS_OS=linux wsdeck-host open acme-x 2>&1) && exit 1; grep -q '外のターミナル' <<<\"\$out\" && grep -q 'wsdeck-host open other' <<<\"\$out\" && test ! -s '$FAKE/herdr.log'"
 chk "host: 開こうとしている案件の herdr の中ならもう開いていると案内" bash -c "out=\$(HERDR_ENV=1 HERDR_SESSION=acme-x WS_OS=linux wsdeck-host open acme-x 2>&1) && exit 1; grep -q 'もう開いています' <<<\"\$out\" && test ! -s '$FAKE/herdr.log'"
