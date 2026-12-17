@@ -26,6 +26,10 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 15
+    # main に続けて push したとき、待ち中・実行中の古い macOS ジョブを捨てて最新だけ回す
+    concurrency:
+      group: ${{ github.workflow }}-macos-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - run: brew install bash coreutils gnu-sed grep findutils jq yq git-filter-repo
