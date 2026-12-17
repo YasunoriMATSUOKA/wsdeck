@@ -37,6 +37,23 @@ not_nested() { # herdr のペインの中なら herdr を呼ぶ前に止める (
     echo "  - 今の herdr を detach してから: wsdeck-host open $name"
     echo "    detach しても今の案件${cur:+ $cur} のセッションは裏で動き続けます${cur:+ (戻るときは wsdeck-host open $cur)}"
   } >&2; exit 1; }
+in_own_herdr() { # この案件の herdr のペインの中か (HERDR_SESSION はペインに渡るセッション名。socket でも確かめる)
+  [ "${HERDR_ENV:-}" = 1 ] || return 1
+  [ "${HERDR_SESSION:-}" = "$name" ] || [[ "${HERDR_SOCKET_PATH:-}" == */sessions/"$name"/herdr.sock ]]; }
+herdr_drop() { # 案件の herdr セッションを stop してから delete する。無いのは正常。失敗は警告して続ける
+  # herdr 0.9.5: session は list / attach / stop / delete だけ (kill は無い)。delete は止まったセッションにしか効かず
+  #   (動いていると session_delete_failed)、stop は止まっている・無いセッションでは 1 で終わる。stop は止まるまで待って戻る
+  command -v herdr >/dev/null || return 0
+  local js st out manual="herdr session stop $name; herdr session delete $name"
+  if ! js=$(herdr session list --json 2>&1) || ! st=$(jq -r --arg n "$name" \
+    '.sessions[] | select(.name == $n) | if .running then "running" else "stopped" end' <<<"$js" 2>/dev/null); then
+    echo "warn: herdr のセッション一覧を読めません ($js)。残っていたら手で: $manual" >&2; return 0; fi
+  [ -n "$st" ] || return 0
+  if [ "$st" = running ]; then out=$(herdr session stop "$name" 2>&1) \
+    || { echo "warn: herdr のセッション $name を止められません: $out (手で: $manual)" >&2; return 0; }; fi
+  for _ in 1 2 3; do   # stop は同期で戻るが、止まりきる前に delete が running で断られたら少し待ってやり直す
+    out=$(herdr session delete "$name" 2>&1) && { echo "herdr のセッション $name を削除"; return 0; }; sleep 1; done
+  echo "warn: herdr のセッション $name を削除できません: $out (手で: herdr session delete $name)" >&2; }
 case "$cmd" in
   new|join|restore) need_name
     if [ "$cmd" != restore ] && [ -e "$(root)/case" ]; then die "$(root) は既にあります"; fi
@@ -55,9 +72,11 @@ case "$cmd" in
       printf '%-24s %s\n' "$n" "$([ -f "$d/.ended" ] && echo "(ended)")"; done;;
   remove) need_name; d="$(root)"; [ -d "$d" ] || die "$d がありません"
     [ -f "$d/.ended" ] || [ "${3:-}" = --force ] || die "$name は ws case end (または ws case leave) が完了していません。中止"
+    ! in_own_herdr || die "案件 $name の herdr の中からは remove できません (herdr のセッションを止めると、このペインも一緒に終わります)。
+  herdr の外のターミナル (新しいウィンドウ) か、この herdr を detach してから: wsdeck-host remove $name"
     read -r -p "$d を削除します (案件の作業データ・Docker 以外のファイルすべて)。「$name」と入力: " a
     [ "$a" = "$name" ] || die "中止"
-    command -v herdr >/dev/null && herdr session kill "$name" >/dev/null 2>&1 || true
+    herdr_drop
     # agmsg の DB は案件間で共有なので、この案件のチームとメッセージを消す (WSL ではディストリごと消える分に当たる)
     sc="$HOME/.agents/skills/agmsg/scripts"
     if [ -x "$sc/team.sh" ]; then "$sc/team.sh" "$name" --delete --force --purge-messages --yes >/dev/null 2>&1 \
