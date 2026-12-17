@@ -38,6 +38,8 @@ else
   sudo apt update
   if [ "$profile" = full ]; then grep -v '^\s*#' "$FW_SRC/toolchain/apt-packages.txt" | xargs sudo apt install -y
   else sudo apt install -y git gh jq sqlite3 age restic rclone git-filter-repo rsync curl unzip zip ca-certificates gnupg build-essential uidmap dbus-user-session slirp4netns passt fuse-overlayfs; fi
+  # herdr のコピーに使う (Wayland は wl-copy、X11 は xclip)
+  sudo apt install -y wl-clipboard xclip
   echo 'fs.inotify.max_user_watches=524288' | sudo tee /etc/sysctl.d/60-inotify.conf >/dev/null
   # 1Password (デスクトップアプリ + CLI。amd64 / arm64)。apt リポジトリは公式の手順どおり
   # snap (App Center) / flatpak 版のアプリは「CLI と連携」ができないので、先に外してもらう
