@@ -19,8 +19,17 @@ jobs:
       - run: tests/smoke.sh
         env: { WSDECK_TEST_BACKEND: "${{ matrix.backend }}" }
   # Linux / macOS の案件フォルダ運用 (lib/platform.sh)。macOS は Homebrew の bash 5 と GNU コマンドで動かす
+  # macOS のランナーは待ちが長く PR を止めるので、PR では動かさず main への push と手動実行だけで回す。
+  # if で飛ばしたジョブは required check に Success として報告される (PR の必須チェックを塞がない)。
+  # timeout-minutes は実行時間だけに効く (ランナー待ちは含まない)。過去の成功 28 回は最長 129 秒 → 15 分。
   smoke-macos:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 15
+    # main に続けて push したとき、待ち中・実行中の古い macOS ジョブを捨てて最新だけ回す
+    concurrency:
+      group: ${{ github.workflow }}-macos-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - run: brew install bash coreutils gnu-sed grep findutils jq yq git-filter-repo
