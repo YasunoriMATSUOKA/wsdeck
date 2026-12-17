@@ -34,6 +34,7 @@
 
 ## 端末間の引き継ぎ
 - この案件は同時に1台の端末でだけ作業する (vault の .handoff/lock.json)。別端末が作業中・引き継ぎ待ちだと `ws new/q/add/pane/close/backup` が止まる。
+- hq の席に着いたら (`/agmsg actas hq` の直後) まず `ws handoff status` を見る。未 pull の handoff があれば、作業を受ける前に人間に `ws handoff pull` を頼む (途中で `ws q` などが止まり、記録の時刻と順序が崩れるのを防ぐ)。
 - 別端末で続ける日は /eod の最後に `ws handoff push`。翌日その端末で `ws handoff pull` (ペインは会話の続きから再開)。
 - 使われなかった handoff の掃除は `ws handoff status` → `ws handoff gc` (最新の未 pull 分は消さない。捨てるときだけ `--abandon <id>`)。
 
