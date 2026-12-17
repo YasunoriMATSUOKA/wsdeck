@@ -189,13 +189,20 @@ active_ids() { local f; for f in "$VAULT"/tasks/*/task.json; do [ -f "$f" ] || c
   [ "$(jq -r .status "$f")" = active ] && basename "$(dirname "$f")"; done; return 0; }
 
 # ---------- git sync of case / worklog ----------
+rebase_in_progress() { local g; g=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1; [ -e "$g/rebase-merge" ] || [ -e "$g/rebase-apply" ]; }
 repo_commit_push() { # repo_commit_push <dir> <msg>
   local d="$1"; [ -d "$d/.git" ] || return 0
   [ "$d" = "$WORKLOG" ] && worklog_check_epoch
+  if rebase_in_progress "$d"; then
+    warn "rebase が途中で止まっています ($d): 衝突を解消して git rebase --continue するまで commit しません"; return 0; fi
   git -C "$d" add -A
   git -C "$d" diff --cached --quiet || git -C "$d" commit -qm "$2"
   if git -C "$d" remote get-url origin >/dev/null 2>&1; then
-    git -C "$d" pull -q --rebase --autostash 2>/dev/null || warn "pull 失敗 ($d): 手で解消してください"
+    if ! git -C "$d" pull -q --rebase --autostash 2>/dev/null; then
+      if rebase_in_progress "$d"; then
+        git -C "$d" rebase --abort 2>/dev/null || true   # 衝突したまま放置すると、次の sync が衝突マーカーごと detached HEAD に commit してしまう
+        warn "pull が衝突しました ($d): git -C $d pull --rebase で手で解消してください"; return 0; fi
+      warn "pull 失敗 ($d): 手で解消してください"; fi
     git -C "$d" push -q 2>/dev/null || warn "push 失敗 ($d)"
   fi; }
 vault_commit() { [ -d "$VAULT/.git" ] && { git -C "$VAULT" add -A; git -C "$VAULT" diff --cached --quiet || git -C "$VAULT" commit -qm "$1"; }; return 0; }
