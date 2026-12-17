@@ -522,4 +522,17 @@ echo acme-y | WS_OS=linux wsdeck-host remove acme-y >/dev/null 2>&1 || true
 chk "host: case end 済みは名前の入力で remove" test ! -e "$CR/acme-y"
 chk "host: WSL では wsdeck.ps1 を案内して止める" bash -c "! WS_OS=wsl wsdeck-host ls"
 
+# ---- case-firstboot.sh 1c: Linux / macOS は ~/.gitconfig を案件の間で共有する → 2つ目の案件でも失敗せず同じ結果 ----
+GH1C="$T/home-1c"; mkdir -p "$GH1C"
+g1c() { HOME="$GH1C" bash -c '. "$0"; wsdeck_git_globals github.com "$1"' "$FW/lib/git-globals.sh" "$1"; }
+g1c_get() { HOME="$GH1C" git config --global --get-all "$1" | tr '\n' ' '; }
+HOME="$GH1C" git config --global user.email stale@example.com
+HOME="$GH1C" git config --global --add user.email stale2@example.com
+chk "1c: 1回目 (op)" g1c op
+chk "1c: 2回目 (op。insteadOf が既に2つある)" g1c op
+chk "1c: insteadOf は2つのまま" test "$(g1c_get url.https://github.com/.insteadof)" = "git@github.com: ssh://git@github.com/ "
+chk "1c: credential helper は2つのまま" test "$(g1c_get credential.https://github.com.helper)" = " !ws-git-credential "
+chk "1c: 複数ある user.email も消す" bash -c "! HOME='$GH1C' git config --global --get-all user.email"
+chk "1c: local でもう一度" g1c local
+
 echo; echo "passed=$pass failed=$fail"; [ "$fail" -eq 0 ]
