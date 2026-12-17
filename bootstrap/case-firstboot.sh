@@ -12,6 +12,8 @@ PUB="$HOME/.wsdeck-public"
 export PATH="$HOME/.local/bin:$PATH"; eval "$(~/.local/bin/mise activate bash)" 2>/dev/null || true
 # shellcheck source=../lib/platform.sh
 . "$PUB/lib/platform.sh"            # WS_OS、macOS の GNU コマンド
+# shellcheck source=../lib/git-globals.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/git-globals.sh"   # 1c の git 設定 (再実行しても同じ結果)。この firstboot と同じ版を読む
 export BROWSER="$PUB/bin/ws-browser"
 WS_ROOT="${WS_ROOT:-$HOME/work}"; export WS_ROOT
 FWD="${WSDECK_FW_DIR:-$WS_ROOT/framework}"   # framework の clone 先 (Linux / macOS は全案件で共有し、案件フォルダからリンク)
@@ -78,19 +80,7 @@ else
 fi
 
 echo "-- 1c. git: owner 別の認証・コミット作者の強制"
-git config --global --unset-all "credential.https://$host.helper" 2>/dev/null || true
-git config --global "credential.https://$host.helper" ""
-git config --global --add "credential.https://$host.helper" "!ws-git-credential"
-git config --global "credential.https://$host.useHttpPath" true
-git config --global user.useConfigOnly true        # リポ単位の user.email が無いとコミットできない
-git config --global --unset user.email 2>/dev/null || true
-git config --global --unset user.name 2>/dev/null || true
-if [ "$backend" = op ]; then
-  # 依存解決 (npm / bundler / composer / cargo の git 依存) が ssh の URL を使っても、owner 別の HTTPS 認証に寄せる
-  #   (ssh.exe 経由の鍵選択は「リポ単位の設定」でしか効かず、依存の取得には効かないため)
-  git config --global "url.https://$host/.insteadOf" "git@$host:"
-  git config --global --add "url.https://$host/.insteadOf" "ssh://git@$host/"
-fi
+wsdeck_git_globals "$host" "$backend"
 mkdir -p "$WS_ROOT/state"
 fw="${WSDECK_FRAMEWORK:-$pl/wsdeck-private}"
 read -r -p "framework リポ [$fw]: " a; fw="${a:-$fw}"
