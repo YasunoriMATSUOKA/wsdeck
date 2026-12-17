@@ -28,12 +28,22 @@ firstboot() { # firstboot <new|join|restore>
   local fb="$WSDECK_FW_DIR/bootstrap/case-firstboot.sh"; [ -x "$fb" ] || fb="$PUB/bootstrap/case-firstboot.sh"
   [ -x "$fb" ] || die "case-firstboot.sh がありません (先に bootstrap/host-setup.sh)"
   mkdir -p "$(root)"; eval "$(case_env)"; "$fb" "$1" "$name"; }
+not_nested() { # herdr のペインの中なら herdr を呼ぶ前に止める (herdr 0.9.5 は HERDR_ENV=1 を見て入れ子を拒む。入れ子は許さない方針)
+  [ "${HERDR_ENV:-}" = 1 ] || return 0
+  local cur="${HERDR_SESSION:-}"   # herdr がペインに渡すセッション名 (= 案件名)
+  [ "$cur" != "$name" ] || die "案件 $name の herdr はもう開いています (このペインがその中です)"
+  { echo "wsdeck-host: herdr の中からは案件を開けません (herdr の入れ子は使わない方針です)。次のどちらかで開いてください:"
+    echo "  - herdr の外のターミナル (新しいウィンドウ) で: wsdeck-host open $name"
+    echo "  - 今の herdr を detach してから: wsdeck-host open $name"
+    echo "    detach しても今の案件${cur:+ $cur} のセッションは裏で動き続けます${cur:+ (戻るときは wsdeck-host open $cur)}"
+  } >&2; exit 1; }
 case "$cmd" in
   new|join|restore) need_name
     if [ "$cmd" != restore ] && [ -e "$(root)/case" ]; then die "$(root) は既にあります"; fi
     firstboot "$cmd"
     echo "完了: wsdeck-host open $name (herdr が開いたら ws hq)";;
   open) need_name; [ -d "$(root)/case" ] || die "案件 $name がありません (wsdeck-host ls)"
+    not_nested
     eval "$(case_env)"; cd "$WS_ROOT"
     command -v herdr >/dev/null || die "herdr がありません"
     herdr session attach "$name" 2>/dev/null || exec herdr --session "$name";;

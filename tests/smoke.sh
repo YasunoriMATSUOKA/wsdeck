@@ -4,7 +4,7 @@
 #   WSDECK_TEST_BACKEND=op tests/smoke.sh   同じ流れを 1Password バックエンド (偽 op) で
 set -euo pipefail
 BACKEND="${WSDECK_TEST_BACKEND:-local}"
-unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH AGMSG_TEAM AGMSG_DIR WS_TASK WS_AGENT HERDR_SESSION   # 実環境 (ws.sh・wsdeck-host open・ws pane) の保存先・チーム・席を持ち込まない
+unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH AGMSG_TEAM AGMSG_DIR WS_TASK WS_AGENT HERDR_SESSION HERDR_ENV   # 実環境 (ws.sh・wsdeck-host open・ws pane) の保存先・チーム・席を持ち込まない
 FW="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=../lib/platform.sh
 . "$FW/lib/platform.sh"   # macOS (CI の macos ジョブ): Homebrew の GNU コマンドを PATH の先頭に
@@ -520,6 +520,10 @@ chk "host: case end 前の案件は remove しない" bash -c "! echo acme-x | W
 chk "host: 名前が違えば remove しない" bash -c "! echo nope | WS_OS=linux wsdeck-host remove acme-y && test -d '$CR/acme-y'"
 echo acme-y | WS_OS=linux wsdeck-host remove acme-y >/dev/null 2>&1 || true
 chk "host: case end 済みは名前の入力で remove" test ! -e "$CR/acme-y"
+: > "$FAKE/herdr.log"
+chk "host: herdr の中で open は herdr を呼ばずに外のターミナルを案内" bash -c "out=\$(HERDR_ENV=1 HERDR_SESSION=other WS_OS=linux wsdeck-host open acme-x 2>&1) && exit 1; grep -q '外のターミナル' <<<\"\$out\" && grep -q 'wsdeck-host open other' <<<\"\$out\" && test ! -s '$FAKE/herdr.log'"
+chk "host: 開こうとしている案件の herdr の中ならもう開いていると案内" bash -c "out=\$(HERDR_ENV=1 HERDR_SESSION=acme-x WS_OS=linux wsdeck-host open acme-x 2>&1) && exit 1; grep -q 'もう開いています' <<<\"\$out\" && test ! -s '$FAKE/herdr.log'"
+chk "host: herdr の外なら open は案件の session に attach" bash -c "WS_OS=linux wsdeck-host open acme-x </dev/null && grep -q '^herdr session attach acme-x' '$FAKE/herdr.log'"
 chk "host: WSL では wsdeck.ps1 を案内して止める" bash -c "! WS_OS=wsl wsdeck-host ls"
 
 echo; echo "passed=$pass failed=$fail"; [ "$fail" -eq 0 ]
