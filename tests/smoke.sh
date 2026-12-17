@@ -4,7 +4,7 @@
 #   WSDECK_TEST_BACKEND=op tests/smoke.sh   同じ流れを 1Password バックエンド (偽 op) で
 set -euo pipefail
 BACKEND="${WSDECK_TEST_BACKEND:-local}"
-unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH   # 実環境 (ws.sh) の保存先を持ち込まない
+unset GH_TOKEN GITHUB_TOKEN AGMSG_STORAGE_PATH AGMSG_TEAM AGMSG_DIR WS_TASK WS_AGENT HERDR_SESSION   # 実環境 (ws.sh・wsdeck-host open・ws pane) の保存先・チーム・席を持ち込まない
 FW="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=../lib/platform.sh
 . "$FW/lib/platform.sh"   # macOS (CI の macos ジョブ): Homebrew の GNU コマンドを PATH の先頭に
