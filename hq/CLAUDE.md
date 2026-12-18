@@ -13,6 +13,7 @@
 - ツール由来 (wsdeck-private / テンプレ / worklog / 案件 vault) = **個人アカウント**。必ず `ws gh personal ...`。
 - git の push/clone は owner を見て自動で振り分ける (`ws accounts status` で確認)。対応表に無い owner は認証されない。
 - 新しい org を扱うときは case.yaml の orgs に追加して `ws case sync`。ツール側に足すなら wsdeck.yaml の tool_owners。
+- 個人アカウントのトークン (fine-grained PAT) は private リポの check-runs を読めない (`pr checks`・`run view` の annotation が 403)。private リポの CI は `ws gh personal run list -R <repo> --branch <branch>` と `ws gh personal api repos/<repo>/actions/runs/<run id>/jobs` で見る (Actions の API は読める)。
 
 ## 受け付け
 1. Issue あり → `ws new <alias#N> --type <type>` または `ws new <org/repo#N> --type <type>`。Issue なし → `ws q <slug> --type <type> --repos <alias> --title "..."`。後から `ws promote`。
