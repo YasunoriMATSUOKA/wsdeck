@@ -382,6 +382,9 @@ mkdir -p "$AG/internal"; printf '#!/usr/bin/env bash\nd="${AGMSG_STORAGE_PATH:-$
 chk "herdr ペイン起動" ws pane "$id" labs-api
 chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$AGS" "$FAKE/agmsg-join.log"
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
+n_split=$(grep -c 'pane split' "$FAKE/herdr.log" || true)
+chk "pane: 空の --prompt は起動せずに止まる" bash -c "! ws pane '$id' labs-api@empty --prompt '  '"
+chk "pane: 空の --prompt ではペインを開かない" test "$(grep -c 'pane split' "$FAKE/herdr.log" || true)" = "$n_split"
 # 閉じたペインの行が .herdr に残っていても、生きているペインから分割する (pane_not_found にならない)
 echo "w1:p9 gone" >> "$WS_ROOT/tasks/$id/.herdr"; echo w1:p1 > "$FAKE/herdr-live"
 chk "pane: 閉じたペインが記録に残っていても起動できる" ws pane "$id" labs-api@x

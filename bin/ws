@@ -1251,7 +1251,9 @@ cmd_self() { case "${1:-status}" in
 
 # ---------- herdr ----------
 cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=claude prompt="" resume=0
-  while [ $# -gt 0 ]; do case "$1" in --agent) agent="$2"; shift 2;; --prompt) prompt="$2"; shift 2;; --resume) resume=1; shift;; *) die "unknown: $1";; esac; done
+  while [ $# -gt 0 ]; do case "$1" in --agent) agent="$2"; shift 2;; --prompt) prompt="$2"; shift 2
+    # "$(cat 無いファイル)" などで空になったまま起動すると、ワーカーは指示の無いまま待つだけになる
+    [ -n "${prompt//[[:space:]]/}" ] || die "--prompt が空です (指示を渡さないなら --prompt を外してください)";; --resume) resume=1; shift;; *) die "unknown: $1";; esac; done
   mkdir -p "$TASKS/$id"; grep -qx "$spec $agent" "$TASKS/$id/.panes" 2>/dev/null || echo "$spec $agent" >> "$TASKS/$id/.panes"   # handoff 用
   local path; path=$(cmd_add "$id" "$spec"); local name; name=$(tr 'A-Z_.@' 'a-z---' <<<"$id-$spec")
   local boot="/agmsg actas $name"; [ "$agent" = codex ] && boot="\$agmsg actas $name"; [ -n "$prompt" ] && boot="$boot — その後: $prompt"
