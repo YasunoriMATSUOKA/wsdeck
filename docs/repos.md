@@ -34,6 +34,7 @@ git diff upstream/main --stat | grep private/ && echo "private/ が混入" && ex
 git push https://github.com/<you>/wsdeck.git HEAD && ws gh personal pr create -R <you>/wsdeck
 cd - && git worktree remove /tmp/wsdeck-up
 ```
+private 側の PR 本文に公開版の URL を足すときは `gh pr edit` を使わない (Projects classic の廃止で GraphQL エラーになり、本文が更新されない)。REST で更新する: `ws gh personal api -X PATCH repos/<you>/wsdeck-private/pulls/<N> -F body=@<file>`。
 
 ## テンプレート
 ```bash
