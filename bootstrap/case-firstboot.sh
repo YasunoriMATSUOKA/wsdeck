@@ -101,6 +101,9 @@ unset WSDECK_BOOT_TOKEN
 [ "$FWD" = "$WS_ROOT/framework" ] || ln -sfn "$FWD" "$WS_ROOT/framework"   # Linux / macOS: 共有の framework を案件フォルダから参照
 git -C "$WS_ROOT/framework" config user.name  "$(yq -r '.identity.name'  "$WS_ROOT/framework"/private/wsdeck.yaml)"
 git -C "$WS_ROOT/framework" config user.email "$(yq -r '.identity.email' "$WS_ROOT/framework"/private/wsdeck.yaml)"
+# 公開版を upstream として張る (kaizen の「改善を公開版へ戻す」が upstream/main を前提にする。docs/repos.md)
+up=$(yq -r '.github.upstream_repo // ""' "$WS_ROOT/framework"/private/wsdeck.yaml)
+[ -n "$up" ] && ! git -C "$WS_ROOT/framework" remote get-url upstream >/dev/null 2>&1 && git -C "$WS_ROOT/framework" remote add upstream "https://$host/$up.git"
 if [ "$backend" = op ] && [ "$(yq -r '.secrets.backend // "local"' "$WS_ROOT/framework"/private/wsdeck.yaml)" != op ]; then
   echo "注意: private/wsdeck.yaml の secrets.backend が op ではありません。設定して kaizen / 手で push してください"; fi
 "$WS_ROOT/framework"/install.sh
