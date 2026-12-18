@@ -20,6 +20,8 @@ cp config/wsdeck.yaml.example private/wsdeck.yaml   # 編集して commit
 ```
 公開版の更新を取り込む: `git fetch upstream && git merge upstream/main`
 
+案件ディストリの framework は wsdeck-private から clone するため、`case-firstboot.sh` が `private/wsdeck.yaml` の `github.upstream_repo` を `upstream` として張る。それ以前に clone した環境は `ws self status` (または `update`) で補われる。
+
 ## 改善を公開版へ戻す (人間が判断)
 kaizen PR のうち汎用的なものだけ。作業は**別の worktree** で行う。framework のチェックアウト自体を
 upstream のブランチに切り替えると private/wsdeck.yaml が消え、ws が 1Password の設定を読めなくなる

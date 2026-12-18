@@ -1242,7 +1242,11 @@ case_join() { # ws case join <name> [--repo owner/name]   進行中の案件に�
   info "参加しました。作業を始めるには: ws handoff pull"; }
 
 # ---------- framework self-update ----------
-cmd_self() { case "${1:-status}" in
+# 公開版 (github.upstream_repo) を framework の upstream リモートとして張る。張る前に clone した環境も status / update で補う (冪等)
+self_upstream() { local up host; up=$(pget '.github.upstream_repo'); [ -n "$up" ] || return 0
+  git -C "$WSDECK_HOME" remote get-url upstream >/dev/null 2>&1 && return 0
+  host=$(pget '.github.host'); git -C "$WSDECK_HOME" remote add upstream "https://${host:-github.com}/$up.git" && info "framework に upstream ($up) を追加"; }
+cmd_self() { self_upstream; case "${1:-status}" in
   status) git -C "$WSDECK_HOME" fetch -q origin 2>/dev/null || true
           echo "framework: $(git -C "$WSDECK_HOME" rev-parse --short HEAD) (behind $(git -C "$WSDECK_HOME" rev-list --count 'HEAD..@{u}' 2>/dev/null || echo ?))";;
   update) git -C "$WSDECK_HOME" pull -q --ff-only && "$WSDECK_HOME/install.sh" >/dev/null && info "framework updated";;
