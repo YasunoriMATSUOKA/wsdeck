@@ -50,4 +50,6 @@ wsdeck-host ls
 wsdeck-host remove <name>     # ws case end (または ws case leave) の後
 ```
 
+**1Password に複数のアカウントがサインインしているとき:** `new` / `join` / `restore` の最初に「個人用 (wsdeck の秘密を置く) アカウント」を聞かれます。選ぶのは vault `wsdeck` (個人の PAT・R2 鍵) があるアカウントで、`private/wsdeck.yaml` の `secrets.op.account` と同じ値です。案件の契約元のアカウントではありません (選ぶと `"wsdeck" isn't a vault in this account` で止まります)。案件の秘密 (`wsdeck-case-<name>`) を契約元のアカウントに置く場合は、`case.yaml` の `secrets.op_account` にそのアカウントを書きます。空なら個人用のアカウントから読みます。
+
 カレントディレクトリが `~/cases/<name>/` の中なら、`ws`・`gh`・git の認証は、その案件の設定で動きます (`WS_ROOT` を推定)。IDE のターミナルや cron から呼んだ場合も同じです。
