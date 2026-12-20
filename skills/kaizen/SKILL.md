@@ -18,7 +18,7 @@ description: タスクのログから仕組みの改善点を見つけて wsdeck
 ## 2. A → PR (自律)
 A の改善は件数を絞らず、見つかったものを**その日のうちに全て** PR にする (1 改善 = 1 PR)。見送るのは下の 1 (重複) と 4 (テスト不通過) に当たるときだけ。
 1. 重複確認: evidence の「既存の未マージ kaizen PR」と同趣旨なら作らない (既存 PR にコメントで根拠を追記してよい)。
-2. `cd "$WS_ROOT/framework" && git fetch origin && git switch -c kaizen/<date>-<slug> origin/main`
+2. `cd "$WS_ROOT/framework" && git fetch origin && git worktree add -b kaizen/<date>-<slug> /tmp/wsdeck-kaizen-<slug> origin/main` し、以降はその worktree で作業する。framework のチェックアウトは複数の案件から共有されている (他案件の /eod が同時に動くことがある) ため、`git switch` でブランチを切り替えない。
 3. 変更は最小に。`wsdeck.yaml` の `kaizen.allow_paths` の中だけ、`deny_paths` は触らない。秘密・案件名・顧客名・コード片を入れない。
 4. `tests/smoke.sh` を実行し通ること。通らなければ PR にしない。
 5. commit → `git push -u origin HEAD` →
@@ -26,7 +26,7 @@ A の改善は件数を絞らず、見つかったものを**その日のうち�
    (ラベルが無ければ `ws gh personal label create kaizen -R <framework_repo>` を先に)
    **framework はツール由来なので必ず個人アカウント**。素の `gh` は案件アカウントなので使わない。push は owner で自動的に個人アカウントになる。
 6. **マージはしない**。汎用的な改善 (private/ を含まないもの) は、公開版にも同じ PR を作る。手順は docs/repos.md の「改善を公開版へ戻す」(別 worktree で行う)。private 側の PR 本文に公開版の PR の URL を書く。
-7. `git switch main` で戻す。
+7. `git worktree remove /tmp/wsdeck-kaizen-<slug>` で片付ける。
 
 ## 3. B・C → 改善計画 (提案)
 - `$WS_ROOT/worklog/growth/plan.md` を更新 (無ければ `$WS_ROOT/framework/templates/growth.md` から作る)。テーマは最大3つ。既存テーマは根拠の回数を更新し、改善したら「履歴」へ移す。
