@@ -382,6 +382,7 @@ mkdir -p "$AG/internal"; printf '#!/usr/bin/env bash\nd="${AGMSG_STORAGE_PATH:-$
 chk "herdr ペイン起動" ws pane "$id" labs-api
 chk "pane: 起動前にエージェントをチーム work に登録 (claude-code)" grep -qx "work $id-labs-api claude-code $WS_ROOT/tasks/$id/labs-api storage=$AGS" "$FAKE/agmsg-join.log"
 chk "pane: Claude Code には登録済みの名前で actas を渡す" grep -q "actas $id-labs-api" "$FAKE/herdr.log"
+chk "pane: herdr の workspace 名に案件名を前置きする (spaces 一覧で案件を見分ける)" grep -q "workspace create --cwd $WS_ROOT/tasks/$id --label demo-$id\$" "$FAKE/herdr.log"
 n_split=$(grep -c 'pane split' "$FAKE/herdr.log" || true)
 chk "pane: 空の --prompt は起動せずに止まる" bash -c "! ws pane '$id' labs-api@empty --prompt '  '"
 chk "pane: 空の --prompt ではペインを開かない" test "$(grep -c 'pane split' "$FAKE/herdr.log" || true)" = "$n_split"
@@ -394,6 +395,10 @@ rm -f "$FAKE/herdr-live"
 chk "hq ペイン起動" ws hq
 chk "hq: 起動前に agmsg の保存ファイルを用意" test -f "${AGS:-$AG/../db}/messages.db"
 chk "hq: 起動前に hq をチーム work に登録" grep -qx "work hq claude-code $WS_ROOT/hq storage=$AGS" "$FAKE/agmsg-join.log"
+chk "hq: herdr の workspace 名は <案件名>-hq" grep -q "workspace create --cwd $WS_ROOT/hq --label demo-hq\$" "$FAKE/herdr.log"
+: > "$FAKE/herdr.log"; ws hq >/dev/null
+chk "hq: 既存の workspace も案件名つきの名前に付け直す" grep -qx "herdr workspace rename w1 demo-hq" "$FAKE/herdr.log"
+chk "hq: WS_CASE が無ければ前置きしない (agmsg spawn の端末テンプレートとして直接呼ぶ場合)" bash -c "rm -f '$WS_ROOT/hq/.herdr'; : > '$FAKE/herdr.log'; env -u WS_CASE ws-herdr-pane hq -- true >/dev/null && grep -q 'workspace create --cwd $WS_ROOT/hq --label hq\$' '$FAKE/herdr.log' && ! grep -q 'workspace rename' '$FAKE/herdr.log'"
 # ws reseat: agmsgd が届けられない席 (messaging_socket_missing) にだけ actas を打ち込む。自分の席と終了した席は除く
 printf '#!/usr/bin/env bash\ncat <<X\nagmsgd is running (gen 1, version v1.9.5)\nClaude Code work/hq: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-a: last daemon observation: unaddressable (messaging_socket_missing)\nClaude Code work/w-b: last daemon observation: unaddressable (session_ended)\nClaude Code work/w-c: last daemon observation: addressable\nX\n' > "$AG/agmsg"
 printf '#!/usr/bin/env bash\nf=; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && f=$2; shift; done; echo "$(cat "$f")" >> "$FAKE/agmsg-poke.log"\n' > "$AG/poke.sh"; chmod +x "$AG"/agmsg "$AG"/poke.sh

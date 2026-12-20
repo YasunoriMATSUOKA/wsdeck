@@ -1254,6 +1254,8 @@ cmd_self() { self_upstream; case "${1:-status}" in
   *) die "usage: ws self {status|update|test}";; esac; }
 
 # ---------- herdr ----------
+# herdr の workspace 名に付ける案件名 (ws-herdr-pane が "<案件名>-<task-id|hq>" にする)。案件がまだ無ければ空 (前置きなし)
+herdr_case() { cat "$WS_ROOT/.case-name" 2>/dev/null || { [ -f "$CASE_YAML" ] && case_name 2>/dev/null; } || true; }
 cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=claude prompt="" resume=0
   while [ $# -gt 0 ]; do case "$1" in --agent) agent="$2"; shift 2;; --prompt) prompt="$2"; shift 2
     # "$(cat 無いファイル)" などで空になったまま起動すると、ワーカーは指示の無いまま待つだけになる
@@ -1265,7 +1267,7 @@ cmd_pane() { local id="$1" spec="$2"; shift 2; require_task "$id"; local agent=c
   agmsg_join "$name" "$( [ "$agent" = codex ] && echo codex || echo claude-code )" "$path"
   # 引き継ぎ後は直前の会話を再開する (Claude Code: --continue / Codex: resume --last)
   [ $resume -eq 1 ] && { if [ "$agent" = codex ]; then bin="codex resume --last"; else bin="claude --continue"; fi; }
-  ws-herdr-pane "$id" --label "$spec" --cwd "$path" -- "export WS_TASK=$id WS_AGENT=$name; $bin $(sq "$boot")"; }
+  WS_CASE="$(herdr_case)" ws-herdr-pane "$id" --label "$spec" --cwd "$path" -- "export WS_TASK=$id WS_AGENT=$name; $bin $(sq "$boot")"; }
 # agmsg の /agmsg actas <name> は、未登録の名前だと「どのチームに入るか」を決めずに join しようとする
 # (チーム名を人に聞く・勝手に決める)。hq とワーカーが同じチームに揃うよう、起動前に ws がチーム work へ登録しておく。
 # join.sh は登録済みの名前なら登録を足すだけなので、毎回呼んでよい (handoff 後の再起動も同じ)。
@@ -1301,7 +1303,7 @@ cmd_reseat() { local fix=0; [ "${1:-}" = --fix ] && fix=1
   [ $n -eq 0 ] && echo "届かない席はありません"
   [ $fix -eq 0 ] && [ $n -gt 0 ] && echo "直すには: ws reseat --fix"; return 0; }
 cmd_hq() { mkdir -p "$WS_ROOT/hq"; agmsg_join hq claude-code "$WS_ROOT/hq"
-  ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
+  WS_CASE="$(herdr_case)" ws-herdr-pane hq --label hq --cwd "$WS_ROOT/hq" -- "export WS_AGENT=hq; claude '/agmsg actas hq'"; }
 
 usage() { cat <<'EOF'
 ws — wsdeck (1案件 = WSL は 1 ディストリ、Linux / macOS は 1 フォルダ)

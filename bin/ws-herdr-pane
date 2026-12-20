@@ -4,6 +4,9 @@
 #   agmsg spawn の端末テンプレートとしても使える:
 #     /agmsg spawn claude-code <name> --project <dir> --terminal "ws-herdr-pane <task-id> -- {cmd}"
 #   ペイン ID・workspace ID は出力の JSON のキー (pane_id / workspace_id) から取り出す (w1:p2 や wC:p1)。
+#   workspace のラベル (サイドナビの spaces 一覧の表示名) は WS_CASE があれば "<案件名>-<task-id|hq>" (例: personal-hq)。
+#   Linux / macOS では複数案件の herdr が並ぶため、案件を見分けられるようにする。WS_CASE は ws が渡す。
+#   ペイン (agents 一覧) の表示名は agmsg が actas の度に "<チーム>:<エージェント>" へ書き換える (Linux / macOS はチーム = 案件名)。
 set -euo pipefail
 WS_ROOT="${WS_ROOT:-$HOME/work}"
 id="${1:?task id}"; shift
@@ -16,6 +19,7 @@ command -v herdr >/dev/null || { echo "ws-herdr-pane: herdr not found" >&2; exit
 dir="$WS_ROOT/tasks/$id"; [ "$id" = hq ] && dir="$WS_ROOT/hq"
 mkdir -p "$dir"; cwd="${cwd:-$dir}"
 st="$dir/.herdr"   # 1行目: workspace id, 以降: "<pane id> <label>"
+ws_label="${WS_CASE:+$WS_CASE-}$id"
 
 # herdr の ID は w1:p2 のような数字だけでなく wC:p1 のような英字も使う。JSON のキーで取り出す
 pane_ids() { grep -oE '"pane_id":"[^"]+"' | cut -d'"' -f4 || true; }
@@ -25,10 +29,12 @@ if [ -f "$st" ]; then
   ws_id=$(head -1 "$st")
   # 生存確認 (サーバ再起動等で消えていたら作り直す)
   herdr workspace list 2>/dev/null | grep -q "\"$ws_id\"\|\b$ws_id\b" || { ws_id=""; rm -f "$st"; }
+  # 案件名の前置きが無い頃に作った workspace も付け直す (表示名だけ。失敗しても続ける)
+  [ -z "$ws_id" ] || [ -z "${WS_CASE:-}" ] || herdr workspace rename "$ws_id" "$ws_label" >/dev/null 2>&1 || true
 fi
 
 if [ -z "$ws_id" ]; then
-  out=$(herdr workspace create --cwd "$dir" --label "$id")
+  out=$(herdr workspace create --cwd "$dir" --label "$ws_label")
   ws_id=$(grep -oE '"workspace_id":"[^"]+"' <<<"$out" | head -1 | cut -d'"' -f4)
   pane=$(pane_ids <<<"$out" | head -1)
   [ -n "$pane" ] || pane="$ws_id:p1"
