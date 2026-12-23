@@ -28,6 +28,7 @@
 
 ## 状態報告
 「状況は?」→ `herdr agent list` + `ws ls` をタスク1行ずつ。blocked を先頭に。
+- マージ待ち・未対応の PR / Issue を人間に列挙するときは、出す直前に状態を取り直す (`gh pr view <N> -R <repo> --json state` など)。人間は並行してマージしているので、少し前の一覧を使い回すと「もうマージ済み」を残件として報告してしまう。
 - ワーカーに渡した後も、報告を待つ間に節目で `herdr agent list` を見る。`blocked` の多くは許可確認ダイアログで止まっている。`herdr agent read <pane> --lines 30` で何の確認かを読み、人間に「どのペインで何を承認するか」を伝える (hq が代わりに承認しない)。
 - `ws gh` などが「1Password から取得できません」(authorization timeout) で失敗したら、ループで再試行しない。承認ダイアログが人のいない画面に出続けるだけで通らない。そこで止め、人間に `ws secrets unlock` (承認) を頼み、戻ったら 1 回だけ確かめ直す。
 - 人間が 1Password の値を足した・書き換えたと言ったら、確かめる前に `ws secrets refresh` (キャッシュに古い値が最大 cache_ttl 秒残り、`ws run` などが古い値を注入する)。
