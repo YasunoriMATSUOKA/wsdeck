@@ -14,6 +14,7 @@
    1Password の承認待ちで止まったら (`ws: 1Password の承認が…`) 再試行を繰り返さず hq に「承認待ち」と返す。`php artisan config:cache` など値をファイルに展開するコマンドは使わない。
 6. 指示は hq から agmsg で届く。完了・ブロック時は hq に「結果 / 次に判断が必要な点」を短く返す。
 7. 他レーンの worktree は読むのは可、書き込み禁止。
+   前の PR の上に別の PR を積むときも、自分の worktree でブランチを切り替えない (`git switch` / `checkout -b` で担当ブランチを離れない)。hq に別レーン (`<alias>@b`) を頼む。同じ worktree でブランチが変わると、人間や hq がその worktree で打ったコミットが意図しないブランチに入る。
 8. GitHub: このリポの PR・Issue は素の `gh` (シムがリポの owner から案件アカウントのトークンを渡す)。`gh auth login` / `gh auth switch` をしない。コミット作者はリポ設定で案件用に固定済み。`git config user.*` を変えない。
 9. 言語ランタイムは mise 管理。グローバルに入れない (`npm i -g` 等は避け、必要ならリポの .mise.toml)。版はリポの設定 > case.yaml の toolchain > wsdeck 既定 の順。
 10. Docker は rootless (`docker` そのままで可)。`--net=host` は使えない。公開ポートは全案件ディストリで共有されるので、他案件と重ならないポートにする。
