@@ -26,13 +26,21 @@ cp config/wsdeck.yaml.example private/wsdeck.yaml   # 編集して commit
 kaizen PR のうち汎用的なものだけ。作業は**別の worktree** で行う。framework のチェックアウト自体を
 upstream のブランチに切り替えると private/wsdeck.yaml が消え、ws が 1Password の設定を読めなくなる
 (`ws gh personal` が未ログイン扱いになり、push の認証も失敗する)。
+途中のどこかで失敗したら必ず止める (サブシェル + `set -e`)。worktree の作成に失敗したまま続けると、
+元の framework チェックアウト (private/ を含む) の HEAD を公開版へ push してしまう。
 ```bash
-git worktree add /tmp/wsdeck-up -b up/<topic> upstream/main
-cd /tmp/wsdeck-up
-git cherry-pick <commit>...            # private/ を含むコミットは除外
-git diff upstream/main --stat | grep private/ && echo "private/ が混入" && exit 1
-git push https://github.com/<you>/wsdeck.git HEAD && ws gh personal pr create -R <you>/wsdeck
-cd - && git worktree remove /tmp/wsdeck-up
+( set -euo pipefail
+  git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/<you>/wsdeck.git
+  git fetch -q upstream
+  W=$(mktemp -d)/wsdeck-up
+  git worktree add "$W" -b up/<topic> upstream/main
+  cd "$W"
+  [ "$(git rev-parse --show-toplevel)" = "$W" ]       # 別 worktree にいることを確かめる
+  git cherry-pick <commit>...                        # private/ を含むコミットは除外
+  if git diff upstream/main --name-only | grep -q '^private/'; then echo "private/ が混入"; exit 1; fi
+  git push https://github.com/<you>/wsdeck.git HEAD:refs/heads/up/<topic>   # push 先のブランチ名を明示
+  ws gh personal pr create -R <you>/wsdeck --head up/<topic> --base main
+  cd - >/dev/null && git worktree remove "$W" )
 ```
 private 側の PR 本文に公開版の URL を足すときは `gh pr edit` を使わない (Projects classic の廃止で GraphQL エラーになり、本文が更新されない)。REST で更新する: `ws gh personal api -X PATCH repos/<you>/wsdeck-private/pulls/<N> -F body=@<file>`。
 
