@@ -1116,6 +1116,10 @@ handoff_push() { # 作業を止め、未保存の作業を束ね、R2 へ上げ�
   local snaps; snaps=$(restic snapshots --tag "handoff=$hid" --json | jq -c 'map({key:(.tags[]|select(startswith("kind="))|ltrimstr("kind=")), value:.short_id}) | from_entries')
   [ "$(jq -r '.state // empty' <<<"$snaps")" != "" ] || die "handoff のスナップショットを確認できません。作業ツリーは消さずに中止します"
   info "5/6 台帳に記録してロックを解放"
+  # 6/6 の drop_worktrees が書くコミット一覧を先に書いて、この commit に含める (後で書くと vault に未追跡で残り、次の pull を止める)
+  for id in $(active_ids); do for p in $(task_worktrees "$id"); do
+    git -C "$p" log --oneline "origin/$(default_branch "$(wt_repo "$p")")..HEAD" > "$VAULT/tasks/$id/logs/commits-$(basename "$p").txt" 2>/dev/null || true
+  done; done
   mkdir -p "$HO_DIR/pending"; jq --argjson s "$snaps" '. + {snapshots:$s}' "$out/manifest.json" > "$HO_DIR/pending/$hid.json"
   lock_write released "$hid"
   git -C "$VAULT" add -A; git -C "$VAULT" commit -qm "handoff push $hid"
