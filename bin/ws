@@ -1039,10 +1039,13 @@ cmd_kaizen() { local sub="${1:-}"; shift || true
 #   ロック (vault/.handoff/lock.json) で「いまこの案件を触ってよい端末」を1つに保つ。
 #   未commit・未push の作業は git bundle にして R2 (state) へ。案件 org のリポには何も push しない。
 # =====================================================================
-lock_read() { # 可能なら GitHub の最新を見る (fetch 失敗時は手元)
-  [ -d "$VAULT/.git" ] || { echo '{}'; return; }
-  git -C "$VAULT" fetch -q origin 2>/dev/null || true
+LOCK_SRC=""
+lock_read() { # 可能なら GitHub の最新を見る (fetch 失敗時は手元)。どちらを読んだかを LOCK_SRC に残す
+  [ -d "$VAULT/.git" ] || { LOCK_SRC="vault なし"; echo '{}'; return; }
+  local fetched=1; git -C "$VAULT" fetch -q origin 2>/dev/null || fetched=0
   local br; br=$(git -C "$VAULT" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "")
+  if [ "$fetched" = 1 ] && [ -n "$br" ] && git -C "$VAULT" show "$br:.handoff/lock.json" 2>/dev/null; then LOCK_SRC="GitHub ($br)"; return; fi
+  LOCK_SRC="手元 (GitHub を取得できず: $([ "$fetched" = 1 ] && echo "上流ブランチなし" || echo "fetch 失敗"))"
   { [ -n "$br" ] && git -C "$VAULT" show "$br:.handoff/lock.json" 2>/dev/null; } || cat "$HO_DIR/lock.json" 2>/dev/null || echo '{}'; }
 lock_write() { # lock_write <active|released> [hid]
   mkdir -p "$HO_DIR"; jq -n --arg d "$DEVICE" --arg s "$1" --arg h "${2:-}" --arg t "$(date '+%F %T')" \
@@ -1062,9 +1065,11 @@ cmd_handoff() { case "${1:-status}" in
 
 handoff_status() {
   git -C "$VAULT" pull -q --rebase --autostash 2>/dev/null || true
-  local l; l=$(lock_read)
+  local l; lock_read >/dev/null; l=$(lock_read)   # 1 回目は LOCK_SRC を親シェルに残すため (サブシェルでは消える)
   echo "この端末: $DEVICE"
   echo "ロック:   $(jq -r '"\(.status // "なし") / \(.device // "-") / \(.since // "-")\(if .handoff != "" and .handoff != null then " / handoff \(.handoff)" else "" end)"' <<<"$l")"
+  echo "読んだ先:  $LOCK_SRC"
+  case "$LOCK_SRC" in 手元*) warn "GitHub の最新を読めていません。ロックの表示は古い可能性があります (ネットワーク・認証を確認して再実行)";; esac
   echo "未 pull の handoff:"; local f; for f in "$HO_DIR"/pending/*.json; do [ -f "$f" ] || continue
     jq -r --arg id "$(basename "$f" .json)" '"  \($id)  from \(.device)  \(.created)  tasks=\(.tasks|length)"' "$f"; done
   echo "この端末にある handoff 素材: $(ls "$HO_STATE" 2>/dev/null | wc -l) 件 ($(du -sh "$HO_STATE" 2>/dev/null | cut -f1))"; }
